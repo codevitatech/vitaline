@@ -1,14 +1,14 @@
 {
   "name": "vitaline",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "description": "Shows GitLab/GitHub/Azure DevOps pipeline status as a notch HUD at the top of the screen (Windows + macOS)",
   "license": "MIT",
   "author": "Yağız Küçükkambak",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/yagizkambak/vitaline.git"
+    "url": "git+https://github.com/codevitatech/vitaline.git"
   },
   "scripts": {
     "dev": "vite",
@@ -24,7 +24,7 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.1.0",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",

@@ -17,7 +17,7 @@ After the release is published, on Windows:
 
 ```powershell
 winget install Microsoft.WingetCreate
-wingetcreate new https://github.com/yagizkambak/vitaline/releases/download/v0.1.0/Vitaline_0.1.0_x64-setup.exe
+wingetcreate new https://github.com/codevitatech/vitaline/releases/download/v0.1.0/Vitaline_0.1.0_x64-setup.exe
 ```
 
 `wingetcreate` downloads the installer, computes its hash, detects the
@@ -30,17 +30,17 @@ Fields to fill in:
 |---|---|
 | PackageIdentifier | `yagizkambak.Vitaline` |
 | PackageName | Vitaline |
-| Publisher | yagizkambak |
+| Publisher | CodeVita Solutions |
 | License | (the repo's license) |
 | ShortDescription | Shows GitLab/GitHub/Azure pipeline status at the top of the screen |
-| PackageUrl | https://github.com/yagizkambak/vitaline |
+| PackageUrl | https://github.com/codevitatech/vitaline |
 
 ## Later releases
 
 ```powershell
 wingetcreate update yagizkambak.Vitaline `
   --version 0.2.0 `
-  --urls https://github.com/yagizkambak/vitaline/releases/download/v0.2.0/Vitaline_0.2.0_x64-setup.exe `
+  --urls https://github.com/codevitatech/vitaline/releases/download/v0.2.0/Vitaline_0.2.0_x64-setup.exe `
   --submit
 ```
 

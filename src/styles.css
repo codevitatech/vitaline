@@ -723,10 +723,16 @@ body {
   background: #000;
 }
 
+/* The logotype (components/Wordmark.tsx). Sized by height; the width follows
+   from the viewBox. `flex: none` keeps a narrow header from squeezing it. */
+.wordmark {
+  display: block;
+  flex: none;
+  width: auto;
+}
+
 .body__title {
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: 0.01em;
+  height: 17px;
 }
 
 .body__when {
@@ -842,9 +848,7 @@ body {
 }
 
 .widget__title {
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: 0.01em;
+  height: 15px;
 }
 
 .widget__when {
@@ -1838,8 +1842,16 @@ button.primary {
 }
 
 .settings h1 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   font-size: 18px;
+  font-weight: 500;
   margin: 0 0 20px;
+}
+
+.settings h1 .wordmark {
+  height: 26px;
 }
 
 .settings h2 {

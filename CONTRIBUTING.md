@@ -3,6 +3,10 @@
 Thanks for considering a contribution. This started as a solo side project,
 and issues and pull requests are genuinely welcome.
 
+This repository is a mirror: each release arrives as a single commit, and
+development happens elsewhere. An accepted pull request is applied there, ships
+with the next release, and is credited under [Contributors](#contributors).
+
 ## Getting set up
 
 See the [Setup](README.md#setup) and [Running it](README.md#running-it)
@@ -44,13 +48,24 @@ Each provider (GitLab, GitHub, Azure DevOps) is one module in
 and returns a user-facing error for operations a provider doesn't support.
 Look at `github.rs` for the smallest example to copy from.
 
-## Regenerating the app icon
+## Brand assets and the app icon
 
-`scripts/make-icon.mjs` is a dependency-free PNG generator that draws the
-app icon (`src-tauri/icons/app-icon.png`) from scratch — no image editor
-needed. Run it with `node scripts/make-icon.mjs`, then run `npx tauri icon
-src-tauri/icons/app-icon.png` to regenerate every platform size from the
-new 1024×1024 source.
+Logos and icon sources live in `assets/brand/`. The single-colour logotype is
+the default: `-black` on light grounds, `-white` on dark ones. The
+`-black-blue` and `-white-blue` versions, with blue i-dots, are an alternative
+for the same grounds. The in-app logo is the same outline, inlined in
+`src/components/Wordmark.tsx`.
+
+To regenerate the platform icons, run these from the repo root. macOS gets its
+own source because its icons leave a margin around the tile:
+
+```bash
+npx tauri icon assets/brand/app-icon-dark.svg -o /tmp/vitaline-icons
+npx tauri icon assets/brand/app-icon-macos.svg -o /tmp/vitaline-icons-macos
+```
+
+Copy the files that already exist in `src-tauri/icons/` from the first folder,
+then `icon.icns` from the second.
 
 ## Reporting a bug
 
@@ -62,15 +77,7 @@ error.
 
 ## Contributors
 
-- **[Taha Çalışkan](https://github.com/Tahaknd)** — widget mode
-  ([#7](https://github.com/yagizkambak/vitaline/pull/7)): the second surface
+- **[Taha Çalışkan](https://github.com/Tahaknd)** — widget mode: the second surface
   the app can show its status on, a window you park anywhere and leave open
   instead of a notch you hover over. Also `widget.rs`, which is where to
   look first if you're adding a surface of your own.
-
-## A note on how this project is built
-
-Vitaline is developed with [Claude Code](https://claude.com/claude-code) as
-a regular part of the workflow, not just for one-off snippets. If you send a
-PR that was also written with AI assistance, that's fine — just make sure
-you've actually run it and understand what it does before opening the PR.

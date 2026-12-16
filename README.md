@@ -1,4 +1,27 @@
-![Vitaline](.github/assets/logo.png)
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/vitaline-logotype-white.png">
+    <img src="assets/brand/vitaline-logotype-black.png" alt="vitaline" width="300">
+  </picture>
+</p>
+
+<p align="center"><b>CI pipeline status, always in view.</b></p>
+
+<p align="center">
+  <a href="https://github.com/codevitatech/vitaline/releases"><img src="https://img.shields.io/github/v/release/codevitatech/vitaline?sort=semver&label=release&color=167BC7" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20windows-555" alt="macOS and Windows">
+</p>
+
+<p align="center">
+  <a href="#setup">Setup</a> ·
+  <a href="#widget-mode">Widget mode</a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+<p align="center">A CodeVita Solutions project</p>
 
 A desktop app that shows CI pipeline status as a notch-style HUD at the top
 center of your screen — or as a **widget** you park anywhere and leave open.
@@ -317,6 +340,5 @@ MIT — see [LICENSE](LICENSE).
 
 ## About
 
-Built by [Yağız Küçükkambak](https://github.com/yagizkambak). Claude Code
-was a pair-programming collaborator throughout — from the provider
-integrations and the notch animation work down to this README.
+Vitaline is a CodeVita Solutions project, built by
+[Yağız Küçükkambak](https://github.com/yagizkambak).

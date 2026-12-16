@@ -12,10 +12,10 @@ cask "vitaline" do
   version "0.2.0"
   sha256 "933101aeb0831423d63532cf1cd4830ed981ad190cdd7c9eaf9a6e3cd5125251"
 
-  url "https://github.com/yagizkambak/vitaline/releases/download/v#{version}/Vitaline_#{version}_universal.dmg"
+  url "https://github.com/codevitatech/vitaline/releases/download/v#{version}/Vitaline_#{version}_universal.dmg"
   name "Vitaline"
   desc "Shows GitLab/GitHub/Azure pipeline status in the macOS notch"
-  homepage "https://github.com/yagizkambak/vitaline"
+  homepage "https://github.com/codevitatech/vitaline"
 
   # The app is unsigned. If the quarantine flag stays, Gatekeeper says "damaged,
   # move to Trash"; the user needs to run `xattr -cr` on it after install

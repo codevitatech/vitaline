@@ -8,6 +8,7 @@ import {
 } from "react";
 import { ProjectCard } from "./components/ProjectCard";
 import { StatusDot } from "./components/StatusDot";
+import { Wordmark } from "./components/Wordmark";
 import { useNotchAutosize } from "./hooks/useNotchAutosize";
 import { useTauriEvent } from "./hooks/useTauriEvent";
 import { useSnapshot } from "./hooks/useSnapshot";
@@ -596,7 +597,7 @@ export function Notch() {
       {bodyVisible && (
         <div ref={bodyRef} className={`body ${closing ? "body--out" : ""}`}>
           <div className="body__head">
-            <span className="body__title">Vitaline</span>
+            <Wordmark className="body__title" />
             <span className="body__when">
               {snapshot
                 ? `updated ${timeAgo(snapshot.fetchedAt)}`

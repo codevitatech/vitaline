@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { StatusDot } from "./components/StatusDot";
 import { WidgetRow } from "./components/WidgetRow";
+import { Wordmark } from "./components/Wordmark";
 import { useSnapshot } from "./hooks/useSnapshot";
 import { useTauriEvent } from "./hooks/useTauriEvent";
 import {
@@ -121,7 +122,7 @@ export function Widget() {
         {/* The grip is drawn in CSS, not a glyph — see `.widget__handle`. */}
         <span className="widget__handle" aria-hidden="true" />
         <StatusDot status={overall} size="sm" />
-        <span className="widget__title">Vitaline</span>
+        <Wordmark className="widget__title" />
         <span className="widget__when">
           {snapshot ? timeAgo(snapshot.fetchedAt) : "loading…"}
         </span>

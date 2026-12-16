@@ -18,6 +18,7 @@ import type {
   TokenStates,
   WatchedProject,
 } from "./types";
+import { Wordmark } from "./components/Wordmark";
 
 const EMPTY_PROJECT: WatchedProject = {
   id: "",
@@ -260,7 +261,9 @@ export function Settings() {
 
   return (
     <div className="settings">
-      <h1>Vitaline — Settings</h1>
+      <h1>
+        <Wordmark /> Settings
+      </h1>
 
       <section>
         <h2>GitLab</h2>
