@@ -26,7 +26,7 @@ local `npm run app:build` still produces both if you ever need the `.msi`.
    manifest use the download URLs of the published release — don't skip this
    ordering.
 
-4. **Update the Homebrew tap** (`github.com/yagizkambak/homebrew-tap`):
+4. **Update the Homebrew tap** (`github.com/codevitatech/homebrew-tap`):
 
    ```
    shasum -a 256 "Vitaline_0.2.0_universal.dmg"
@@ -62,8 +62,8 @@ One-time: create a repo named `homebrew-tap`, add a `Casks/` folder in it,
 and copy `packaging/homebrew/vitaline.rb` there. From the user's side:
 
 ```
-brew tap yagizkambak/tap
-brew trust --cask yagizkambak/tap/vitaline
+brew tap codevitatech/tap
+brew trust --cask codevitatech/tap/vitaline
 brew install --cask vitaline
 ```
 

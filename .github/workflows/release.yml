@@ -94,8 +94,8 @@ jobs:
             Or via Homebrew:
 
             ```
-            brew tap yagizkambak/tap
-            brew trust --cask yagizkambak/tap/vitaline
+            brew tap codevitatech/tap
+            brew trust --cask codevitatech/tap/vitaline
             brew install --cask vitaline
             ```
 
