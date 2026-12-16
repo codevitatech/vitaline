@@ -28,6 +28,8 @@ center of your screen — or as a **widget** you park anywhere and leave open.
 Watches **GitLab, GitHub Actions, and Azure DevOps** at the same time; runs
 from the same codebase on Windows and macOS.
 
+<p align="center"><img src="assets/readme/panel.png" alt="The notch opened under a MacBook's camera housing: four watched projects with their latest pipeline, stage bars and actions" width="820"></p>
+
 Collapsed, the notch is just a pill: a colored status dot, project counters,
 and the count of open merge requests. Hover over it and it opens downward,
 showing each watched project's latest pipeline, its stage breakdown, its
@@ -62,11 +64,9 @@ formats — GitLab: `12345` or `group/project`; GitHub: `owner/repo`; Azure:
 `Project` or `Project/DefinitionId` (the definition id is the `definitionId`
 in the pipeline's URL).
 
-```
-        ┌──────────────┐
-────────┤  ● 3 1 ✗ 1   ├────────    ← collapsed (opens on hover)
-        └──────────────┘
-```
+| macOS, in the notch | Windows, at the top of the screen |
+|---|---|
+| ![The collapsed pill beside a MacBook's notch](assets/readme/pill.png) | ![The collapsed bar at the top centre of a Windows screen](assets/readme/windows.png) |
 
 ## Widget mode
 
@@ -77,18 +77,7 @@ pipeline ran, and the open-MR count. Click a line and it expands in place to
 the same stage/job detail the notch panel has, with the same Retry / Cancel /
 Start / Log buttons.
 
-```
-┌ ⠿ ● Vitaline        4m ago    ⟳ ⚙ ✕ ┐
-│ ▸ ✓ web-app    build ▪▪▪▪  2d   ⇄ 2 │
-│ ▾ ● api        test  ▪▪▫▫  1m 4s    │
-│     ✓ lint             12s  Retry ↗ │
-│     ● test:unit      1m 4s  Cancel  │
-│     ▸ deploy        manual  Start   │
-│ ▸ ✗ mobile     lint  ▪▫▫▫  5d       │
-├─────────────────────────────────────┤
-│ Notch mode                  Quit  ◢ │
-└─────────────────────────────────────┘
-```
+<p align="center"><img src="assets/readme/widget.png" alt="The widget with one project expanded to its stages and jobs" width="460"></p>
 
 **Switching**: the tray menu's **Widget mode** item, the **Widget** button in
 the notch panel, **Notch mode** in the widget's footer, or Settings →
@@ -119,12 +108,11 @@ opens the MR in the browser. Desktop notifications are unaffected by the mode.
 
 ## Screenshots
 
-Taken from my own day-to-day watch list, as example data.
+The projects in these images are sample data.
 
-| | |
-|---|---|
-| ![Multiple watched projects, each with its stage breakdown](.github/assets/screenshot-1.png) | ![A project's stages expanded down to individual jobs](.github/assets/screenshot-2.png) |
-| ![Reading a job's log tail without leaving the app](.github/assets/screenshot-3.png) | ![A new merge request shows up as its own card](.github/assets/screenshot-4.png) |
+<p align="center"><img src="assets/readme/log.png" alt="A failed job's log tail, read without leaving the app" width="820"></p>
+
+<p align="center"><img src="assets/readme/ticker.png" alt="A new merge request announced under the notch" width="520"></p>
 
 ## How it works
 
