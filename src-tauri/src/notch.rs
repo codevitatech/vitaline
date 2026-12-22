@@ -4,11 +4,9 @@
 //! top edge of the screen. The frontend measures the content's real height
 //! and reports it here via `set_notch_size`, and we re-center it.
 
-#[cfg(not(target_os = "macos"))]
-use tauri::LogicalSize;
-#[cfg(not(target_os = "macos"))]
-use tauri::PhysicalPosition;
 use tauri::{AppHandle, Manager, WebviewWindow};
+#[cfg(not(target_os = "macos"))]
+use tauri::{PhysicalPosition, PhysicalSize};
 
 pub const LABEL: &str = "notch";
 pub const SETTINGS_LABEL: &str = "settings";
@@ -18,9 +16,9 @@ pub const INITIAL_WIDTH: u32 = 268;
 pub const INITIAL_HEIGHT: u32 = 34;
 
 /// Event emitted to the frontend when the cursor enters/leaves the notch (bool).
-/// Only emitted on macOS (see `watch_cursor`); on other platforms hover is
-/// driven by the webview's own mouse events.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// Emitted on macOS (see `watch_cursor`) and Windows (see `watch_display`); on
+/// Linux hover is driven by the webview's own mouse events.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub const HOVER_EVENT: &str = "notch://hover";
 
 pub fn window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -58,6 +56,12 @@ impl Placement {
 #[cfg(target_os = "macos")]
 static HOT_ZONE: parking_lot::Mutex<Option<(f64, f64, f64, f64)>> = parking_lot::Mutex::new(None);
 
+/// The notch's location on screen in PHYSICAL pixels (the virtual desktop,
+/// the same space as `cursor_position()`). `place` updates it on every
+/// placement, the loop in `watch_display` reads it.
+#[cfg(windows)]
+static HOT_ZONE: parking_lot::Mutex<Option<Zone>> = parking_lot::Mutex::new(None);
+
 /// The panel's VISIBLE rectangle inside the window, in logical points
 /// relative to the window's TOP-LEFT corner.
 ///
@@ -71,14 +75,13 @@ static HOT_ZONE: parking_lot::Mutex<Option<(f64, f64, f64, f64)>> = parking_lot:
 /// The panel's top edge is always the window's top edge (`.panel { top: 0 }`),
 /// so there's no `top` field.
 ///
-/// Only `place_macos` reads these fields; the hover zone they describe exists
-/// for the cursor watcher, which is macOS-only (elsewhere the webview's own
-/// mouse events drive hover). Everywhere else the value is still carried
-/// around -- stored in `LAST_GEOMETRY`, handed back to `place` -- but never
-/// looked into, which is dead code as far as rustc is concerned. Gated rather
-/// than allowed outright so a field that stops being read on macOS too still
-/// gets reported.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// `place_macos` and the Windows placement (`notch_frame`, `hover_zone`) read
+/// these fields: the hover zone they describe exists for the cursor watchers.
+/// On Linux the value is still carried around -- stored in `LAST_GEOMETRY`,
+/// handed back to `place` -- but never looked into, which is dead code as far
+/// as rustc is concerned. Gated rather than allowed outright so a field that
+/// stops being read everywhere still gets reported.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HoverRect {
@@ -206,6 +209,11 @@ pub fn watch_cursor(app: AppHandle) {
 /// `hover` is the panel's visible rectangle inside the window; it defines the
 /// cursor watcher's target zone on macOS. `None` means "the whole window",
 /// which is only right before the frontend has reported a real panel size.
+///
+/// Returns the space the frontend lays the visible panel out in (see
+/// `NotchSpace`); zeros on macOS. On Windows the last reported region (see
+/// `remember_region`) is applied: the part of the window that is painted and
+/// clickable.
 // See `metrics` for why the `return` inside the macOS block stays.
 #[allow(clippy::needless_return)]
 pub fn place(
@@ -214,7 +222,7 @@ pub fn place(
     height: u32,
     placement: Placement,
     hover: Option<HoverRect>,
-) {
+) -> NotchSpace {
     // Only a report that carries a panel rect comes from the frontend, and
     // only those describe a real on-screen state worth replaying later.
     if let Some(hover) = hover {
@@ -232,60 +240,539 @@ pub fn place(
             placement.top_offset as f64,
             hover,
         );
-        return;
+        return NotchSpace::default();
     }
 
     #[cfg(not(target_os = "macos"))]
-    let _ = hover;
-
-    #[cfg(not(target_os = "macos"))]
     {
-        let _ = window.set_size(LogicalSize::new(width as f64, height as f64));
-
         // The notch always stays on the main screen; that's where the menu
         // bar / taskbar live.
-        let monitor = window
-            .primary_monitor()
+        let Some(monitor) = primary_monitor(window) else {
+            crate::log::line("place: no monitor found, skipping placement");
+            return NotchSpace::default();
+        };
+        let area = WorkArea::of(&monitor);
+        let frame = notch_frame(
+            area,
+            monitor.scale_factor(),
+            (width, height),
+            WINDOW_SLACK,
+            placement,
+        );
+
+        // Size and position both in the PRIMARY monitor's physical pixels.
+        // The size used to be logical, which Windows scales by the monitor
+        // the window is on at that moment: after the primary display changed
+        // or a monitor was unplugged, the bar came out at the other screen's
+        // scale until the next report.
+        //
+        // Moving to a monitor of another scale makes Windows rescale the
+        // window on arrival, so then the position goes first and the size
+        // after it. Otherwise the size goes first, as it always has: during
+        // the open and close animation the order decides which edge leads
+        // for one frame, and this keeps that unchanged.
+        let crossing = window
+            .current_monitor()
             .ok()
             .flatten()
-            .or_else(|| window.current_monitor().ok().flatten());
+            .is_some_and(|current| current.scale_factor() != monitor.scale_factor());
+        let position = PhysicalPosition::new(frame.x, frame.y);
+        let size = PhysicalSize::new(frame.width, frame.height);
+        if crossing {
+            let _ = window.set_position(position);
+            let _ = window.set_size(size);
+        } else {
+            let _ = window.set_size(size);
+            let _ = window.set_position(position);
+        }
 
-        let Some(monitor) = monitor else {
-            crate::log::line("place: no monitor found, skipping placement");
-            return;
-        };
+        #[cfg(windows)]
+        {
+            *LAST_PLACEMENT.lock() = Some(placement);
+            *LAST_PRIMARY.lock() = Some(DisplayKey::of(&monitor));
+            *HOT_ZONE.lock() = Some(hover_zone(frame, monitor.scale_factor(), hover));
+            apply_region(
+                window,
+                region_rect(
+                    frame,
+                    area,
+                    monitor.scale_factor(),
+                    WINDOW_SLACK,
+                    *REGION.lock(),
+                ),
+            );
+            PLACE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
 
-        let scale = monitor.scale_factor();
+        notch_space(area, monitor.scale_factor(), frame, placement)
+    }
+}
+
+/// The primary monitor, or the window's own when there is none.
+#[cfg(not(target_os = "macos"))]
+fn primary_monitor(window: &WebviewWindow) -> Option<tauri::Monitor> {
+    window
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.current_monitor().ok().flatten())
+}
+
+/// A monitor's work area in physical pixels: the screen minus the taskbar.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+struct WorkArea {
+    x: i32,
+    y: i32,
+    width: u32,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl WorkArea {
+    fn of(monitor: &tauri::Monitor) -> Self {
         // The WORK AREA, not the full monitor: a taskbar docked to the left
         // or right edge shifts where "the left edge of the screen" is, and a
         // left-aligned notch would otherwise start underneath it.
         let area = monitor.work_area();
-        let origin = area.position;
-        let size = area.size;
-
-        let physical_width = (width as f64 * scale).round() as i32;
-        // How much room is left over once the window is laid down. Negative
-        // if the window is wider than the work area, which `clamp` below then
-        // resolves in favor of the left edge.
-        let free = size.width as i32 - physical_width;
-        let offset = (placement.horizontal_offset as f64 * scale).round() as i32;
-
-        // Centered, then nudged. The offset is measured from the center
-        // rather than from an edge so that `0` means what the app has always
-        // done; see `AppConfig::horizontal_offset`.
-        //
-        // Clamped into the work area afterwards, which is what makes an
-        // extreme value usable rather than dangerous: the user doesn't have
-        // to work out the exact pixel that puts the bar against the right
-        // edge, they can ask for far more than the screen has and land
-        // flush. It also keeps the bar on screen while the panel GROWS --
-        // opening near an edge widens the window by 140px, and without this
-        // the far side would slide off.
-        let x = origin.x + (free / 2 + offset).clamp(0, free.max(0));
-        let y = origin.y + (placement.top_offset as f64 * scale).round() as i32;
-
-        let _ = window.set_position(PhysicalPosition::new(x, y));
+        Self {
+            x: area.position.x,
+            y: area.position.y,
+            width: area.size.width,
+        }
     }
+}
+
+/// The notch window's frame on screen, in physical pixels.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Frame {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+/// Transparent margin on each side of the Windows window, which the opening
+/// spring's overshoot and the shadow use. MUST equal `SPRING_SLACK` in
+/// `Notch.tsx`. Linux has no slack: its window is the panel.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const WINDOW_SLACK: f64 = if cfg!(windows) { 26.0 } else { 0.0 };
+
+/// Logical px an expanded panel keeps around its visible rect at rest, for its
+/// shadow (`0 4px 12px` in `styles.css`; the bottom reaches 16).
+#[cfg_attr(not(windows), allow(dead_code))]
+const SHADOW_PAD: f64 = 16.0;
+
+/// What the frontend needs to position the visible panel inside the window
+/// itself (Windows), in logical px relative to the window's left edge: the
+/// work area's horizontal extent, and where the bar wants its centre (the work
+/// area's centre plus `horizontalOffset`). The panel's left for a width `w` is
+/// `clamp(center - w / 2, areaLeft, areaRight - w)`; both the window and the
+/// panel are clamped by the same rule, so they agree.
+///
+/// macOS returns zeros: its frontend does not read this.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotchSpace {
+    pub area_left: f64,
+    pub area_right: f64,
+    pub center: f64,
+}
+
+/// Where the notch-less bar goes: `size` is the logical window size the
+/// frontend reported, `scale` the work area's monitor scale.
+///
+/// On Windows the window is ALWAYS as wide as the OPEN panel plus `slack` on
+/// each side, and it is the open panel that is centred, nudged and clamped.
+/// The window's x and width therefore never change while the panel opens and
+/// closes: the webview shows a stale frame for a few ms after a native
+/// resize, and with a changing x or width that frame showed a sliver of the
+/// collapsed bar at the window's end. The frontend places the visible
+/// panel inside the window (`NotchSpace`). The window may stick out past the
+/// screen edge by its transparent slack. With `slack` 0 the window is the
+/// panel.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn notch_frame(
+    area: WorkArea,
+    scale: f64,
+    size: (u32, u32),
+    slack: f64,
+    placement: Placement,
+) -> Frame {
+    let width = (size.0 as f64 * scale).round() as u32;
+    let height = (size.1 as f64 * scale).round() as u32;
+    let slack = (slack * scale).round() as i32;
+    // How much room is left over once the open panel is laid down. Negative
+    // if it is wider than the work area, which `clamp` below then resolves in
+    // favor of the left edge.
+    let free = area.width as i32 - (width as i32 - 2 * slack);
+    let offset = (placement.horizontal_offset as f64 * scale).round() as i32;
+
+    // Centered, then nudged. The offset is measured from the center rather
+    // than from an edge so that `0` means what the app has always done; see
+    // `AppConfig::horizontal_offset`.
+    //
+    // Clamped into the work area afterwards, which is what makes an extreme
+    // value usable rather than dangerous: the user doesn't have to work out
+    // the exact pixel that puts the bar against the right edge, they can ask
+    // for far more than the screen has and land flush. It also keeps the bar
+    // on screen while the panel GROWS.
+    Frame {
+        x: area.x + (free / 2 + offset).clamp(0, free.max(0)) - slack,
+        y: area.y + (placement.top_offset as f64 * scale).round() as i32,
+        width,
+        height,
+    }
+}
+
+/// The space the frontend lays the panel out in, for the frame `notch_frame`
+/// gave.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn notch_space(area: WorkArea, scale: f64, frame: Frame, placement: Placement) -> NotchSpace {
+    let offset = (placement.horizontal_offset as f64 * scale).round();
+    let local = |x: f64| (x - frame.x as f64) / scale;
+    NotchSpace {
+        area_left: local(area.x as f64),
+        area_right: local(area.x as f64 + area.width as f64),
+        center: local(area.x as f64 + area.width as f64 / 2.0 + offset),
+    }
+}
+
+/// The rectangle of the window that is painted and takes clicks (`SetWindowRgn`
+/// on Windows), in physical pixels relative to the window.
+///
+/// `region` is the frontend's visible extent (logical, window-relative: the
+/// union of the shapes still on screen), whether a spring is running, and
+/// whether the panel is expanded. At rest the collapsed bar's region is
+/// exactly that extent, so nothing around it takes clicks. An expanded panel
+/// has a shadow (`0 4px 12px`), so it keeps `SHADOW_PAD` on the left, right
+/// and bottom. During a spring the region grows by `spring_slack` there
+/// instead (the caller passes `WINDOW_SLACK`; a parameter so the tests mean
+/// the same on every platform), for the overshoot and the shadow. Either way it is clamped to the
+/// work area horizontally (never over another monitor or a taskbar) and to
+/// the window. `None`: the whole window, clamped the same way.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn region_rect(
+    frame: Frame,
+    area: WorkArea,
+    scale: f64,
+    spring_slack: f64,
+    region: Option<(HoverRect, bool, bool)>,
+) -> (i32, i32, i32, i32) {
+    let lo = (area.x - frame.x).max(0);
+    let hi = (area.x + area.width as i32 - frame.x)
+        .min(frame.width as i32)
+        .max(lo);
+    let Some((rect, spring, expanded)) = region else {
+        return (lo, 0, hi, frame.height as i32);
+    };
+    let slack = if spring {
+        (spring_slack * scale).round() as i32
+    } else if expanded {
+        (SHADOW_PAD * scale).round() as i32
+    } else {
+        0
+    };
+    let left = ((rect.left * scale).round() as i32 - slack).clamp(lo, hi);
+    let right = (((rect.left + rect.width) * scale).round() as i32 + slack).clamp(left, hi);
+    let bottom = ((rect.height * scale).round() as i32 + slack).clamp(0, frame.height as i32);
+    (left, 0, right, bottom)
+}
+
+/// The hover target in physical pixels of the virtual desktop.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Zone {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// The panel's visible rectangle on screen: the reported `HoverRect` offset
+/// by the window's position and scaled. The transparent slack around the
+/// panel is NOT part of it. `None` (no report yet): the whole window.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn hover_zone(frame: Frame, scale: f64, hover: Option<HoverRect>) -> Zone {
+    match hover {
+        Some(rect) => Zone {
+            x: frame.x as f64 + (rect.left * scale).round(),
+            y: frame.y as f64,
+            width: (rect.width * scale).round(),
+            height: (rect.height * scale).round(),
+        },
+        None => Zone {
+            x: frame.x as f64,
+            y: frame.y as f64,
+            width: frame.width as f64,
+            height: frame.height as f64,
+        },
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn zone_contains(zone: Zone, x: f64, y: f64) -> bool {
+    x >= zone.x && x <= zone.x + zone.width && y >= zone.y && y <= zone.y + zone.height
+}
+
+/// The placement `place` last applied: the saved one, or the one the
+/// settings sliders are previewing. `watch_display` re-applies this, so it
+/// never pulls a live preview back to the saved value.
+#[cfg(windows)]
+static LAST_PLACEMENT: parking_lot::Mutex<Option<Placement>> = parking_lot::Mutex::new(None);
+
+/// Bumped by every `place`. A check that read `LAST_PLACEMENT` before a newer
+/// placement (a settings slider being dragged) sees the change and does not
+/// re-place with the stale one.
+#[cfg(windows)]
+static PLACE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The primary monitor `place` last used: its work area and scale.
+#[cfg(windows)]
+static LAST_PRIMARY: parking_lot::Mutex<Option<DisplayKey>> = parking_lot::Mutex::new(None);
+
+/// What identifies the primary display for placement: its work area (physical
+/// pixels) and its scale.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DisplayKey {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale: f64,
+}
+
+#[cfg(windows)]
+impl DisplayKey {
+    fn of(monitor: &tauri::Monitor) -> Self {
+        let area = monitor.work_area();
+        Self {
+            x: area.position.x,
+            y: area.position.y,
+            width: area.size.width,
+            height: area.size.height,
+            scale: monitor.scale_factor(),
+        }
+    }
+}
+
+/// Puts the bar back where it belongs when the displays change under it.
+///
+/// Nothing in the app re-placed the bar after the primary display changed, a
+/// monitor was unplugged or the taskbar moved, until the frontend reported a
+/// new size (a hover): it sat on the old screen, or for a few seconds at the
+/// other screen's scale.
+///
+/// The notch window's own `Moved` and `ScaleFactorChanged` events trigger a
+/// full check (`check_frame`) within 150 ms, one per burst. They do not cover
+/// every case: Tauri passes on no event for `WM_DISPLAYCHANGE`, and when the
+/// primary display changes the window does not move at all, only the
+/// coordinate origin does. So once a second the primary monitor's work area
+/// and scale are compared with the ones `place` last used (one main-thread
+/// call), and only a difference runs the full check. The cursor watcher
+/// takes this tick over, so Windows keeps one notch loop.
+///
+/// The same loop is the Windows hover source, as `watch_cursor` is on macOS:
+/// every 60 ms it reads the cursor and emits `HOVER_EVENT` when it enters or
+/// leaves the panel's visible rectangle (`HOT_ZONE`). Unlike the webview's
+/// own mouse events it works while another app is focused, and it is not
+/// confused by the panel's edges sweeping past a still cursor while it
+/// springs.
+#[cfg(windows)]
+pub fn watch_display(app: AppHandle) {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use tauri::WindowEvent;
+
+    if let Some(window) = window(&app) {
+        let handle = app.clone();
+        window.on_window_event(move |event| {
+            let relevant = matches!(
+                event,
+                WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }
+            );
+            // One check per burst: a display change sends dozens of `Moved`
+            // events, and a re-place sends more. The check runs off the event
+            // loop, since it asks the main thread for the monitor and frame.
+            if relevant && !CHECK_QUEUED.swap(true, Ordering::AcqRel) {
+                let handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    CHECK_QUEUED.store(false, Ordering::Release);
+                    check_frame(&handle, "window event");
+                });
+            }
+        });
+    }
+
+    tauri::async_runtime::spawn(async move {
+        use tauri::Emitter;
+
+        // ~16 Hz, like the macOS watcher; every 16th tick (~1 s) also runs
+        // the display check, so there is one Windows notch loop.
+        let mut ticker = tokio::time::interval(Duration::from_millis(60));
+        let mut tick: u32 = 0;
+        let mut was_inside = false;
+        loop {
+            ticker.tick().await;
+            tick = tick.wrapping_add(1);
+            if tick % 16 == 0 && primary_changed(&app) {
+                check_frame(&app, "display check");
+            }
+
+            // Idle in widget mode, after emitting the leave we owe the
+            // frontend (see `watch_cursor`).
+            if !in_notch_mode(&app) || !notch_visible() {
+                if was_inside {
+                    was_inside = false;
+                    let _ = app.emit(HOVER_EVENT, false);
+                }
+                continue;
+            }
+
+            let zone = *HOT_ZONE.lock();
+            let Some(zone) = zone else { continue };
+            let Some((x, y)) = cursor_position() else {
+                continue;
+            };
+            let inside = zone_contains(zone, x, y);
+            if inside != was_inside {
+                was_inside = inside;
+                let _ = app.emit(HOVER_EVENT, inside);
+            }
+        }
+    });
+}
+
+/// Whether the notch window is shown. `IsWindowVisible` only reads the
+/// window's style, so unlike Tauri's `is_visible` or `hwnd()` it needs no
+/// main-thread hop per tick, and a hidden notch (Hide, widget mode) never emits hover.
+#[cfg(windows)]
+fn notch_visible() -> bool {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    let hwnd = NOTCH_HWND.load(std::sync::atomic::Ordering::Acquire);
+    // Not placed yet: not shown either.
+    if hwnd == 0 {
+        return false;
+    }
+    // SAFETY: `IsWindowVisible` accepts any handle and is safe to call from
+    // any thread; a stale handle just gives FALSE.
+    unsafe { IsWindowVisible(hwnd as HWND) != 0 }
+}
+
+/// The cursor on the virtual desktop in physical pixels, the unit of
+/// `HOT_ZONE`. The process is per-monitor-DPI aware (tao sets it up), so
+/// `GetCursorPos` is not virtualised.
+#[cfg(windows)]
+fn cursor_position() -> Option<(f64, f64)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut point = POINT { x: 0, y: 0 };
+    // SAFETY: `point` is a valid, writable POINT for the call's duration.
+    if unsafe { GetCursorPos(&mut point) } == 0 {
+        return None;
+    }
+    Some((point.x as f64, point.y as f64))
+}
+
+/// Whether the primary display differs from the one `place` last used.
+#[cfg(windows)]
+fn primary_changed(app: &AppHandle) -> bool {
+    if !in_notch_mode(app) {
+        return false;
+    }
+    let Some(last) = *LAST_PRIMARY.lock() else {
+        return false;
+    };
+    let Some(window) = window(app) else {
+        return false;
+    };
+    primary_monitor(&window).is_some_and(|monitor| DisplayKey::of(&monitor) != last)
+}
+
+#[cfg(windows)]
+fn in_notch_mode(app: &AppHandle) -> bool {
+    app.try_state::<crate::state::AppState>()
+        .map(|state| state.config.read().display_mode == crate::model::DisplayMode::Notch)
+        .unwrap_or(false)
+}
+
+/// Set while an event-triggered check is waiting to run.
+#[cfg(windows)]
+static CHECK_QUEUED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Re-places the bar if its frame is not the one `place` would give it now.
+#[cfg(windows)]
+fn check_frame(app: &AppHandle, source: &str) {
+    use std::sync::atomic::Ordering;
+
+    let generation = PLACE_GENERATION.load(Ordering::Acquire);
+    if !in_notch_mode(app) {
+        return;
+    }
+    let Some(window) = window(app) else {
+        return;
+    };
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    // Windows minimizes the window when a monitor comes back, and the
+    // bar cannot be restored by hand: it has no taskbar button. Restoring
+    // (SW_RESTORE) may give it the focus for a moment; that only happens
+    // after Windows minimized it. Mode and visibility are read again right
+    // before, so a notch the user just switched off is not shown again.
+    if window.is_minimized().unwrap_or(false)
+        && in_notch_mode(app)
+        && window.is_visible().unwrap_or(false)
+    {
+        crate::log::line("notch: was minimized, restoring");
+        let _ = window.unminimize();
+    }
+    // Copied out in their own statements: `replace` locks both.
+    let geometry = *LAST_GEOMETRY.lock();
+    let placement = *LAST_PLACEMENT.lock();
+    let (Some((width, height, _)), Some(placement)) = (geometry, placement) else {
+        return;
+    };
+    let Some(monitor) = primary_monitor(&window) else {
+        return;
+    };
+    let wanted = notch_frame(
+        WorkArea::of(&monitor),
+        monitor.scale_factor(),
+        (width, height),
+        WINDOW_SLACK,
+        placement,
+    );
+    let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        return;
+    };
+    let actual = Frame {
+        x: position.x,
+        y: position.y,
+        width: size.width,
+        height: size.height,
+    };
+    // A newer placement (a settings slider) since this check began wins.
+    if !same_frame(actual, wanted) && PLACE_GENERATION.load(Ordering::Acquire) == generation {
+        crate::log::line(&format!(
+            "notch: re-placed by the {source} ({actual:?} -> {wanted:?})"
+        ));
+        replace(&window, placement);
+    }
+}
+
+/// Within a pixel: rounding of the scale may differ by one.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn same_frame(a: Frame, b: Frame) -> bool {
+    (a.x - b.x).abs() <= 1
+        && (a.y - b.y).abs() <= 1
+        && a.width.abs_diff(b.width) <= 1
+        && a.height.abs_diff(b.height) <= 1
 }
 
 /// Re-applies the last geometry the frontend reported.
@@ -294,16 +781,180 @@ pub fn place(
 /// offset) but have no business changing its SIZE. Falls back to the startup
 /// pill only if the frontend has never reported -- i.e. only before its first
 /// render, where that placeholder is in fact correct.
-pub fn replace(window: &WebviewWindow, placement: Placement) {
+pub fn replace(window: &WebviewWindow, placement: Placement) -> NotchSpace {
     // Copy the value out into its OWN statement first. Matching on
     // `*LAST_GEOMETRY.lock()` directly keeps the guard alive across the whole
     // match -- arms included -- and `place` locks the same mutex, so a
     // parking_lot (non-reentrant) lock deadlocks the caller. It froze the app
     // on Hide -> Show.
     let last = *LAST_GEOMETRY.lock();
-    match last {
+    let space = match last {
         Some((width, height, hover)) => place(window, width, height, placement, Some(hover)),
         None => place(window, INITIAL_WIDTH, INITIAL_HEIGHT, placement, None),
+    };
+    // Nobody asked the frontend for a size, so it does not know the panel's
+    // room changed (a moved slider, another display): tell it.
+    #[cfg(windows)]
+    {
+        use tauri::Emitter;
+        let _ = window.emit(SPACE_EVENT, space);
+    }
+    space
+}
+
+/// Windows: emitted to the notch webview when `replace` changed its `NotchSpace`.
+#[cfg(windows)]
+pub const SPACE_EVENT: &str = "notch://space";
+
+/// The part of the window that is painted and takes clicks, as the frontend
+/// last reported it (logical, window-relative). `place` applies it again at
+/// the current scale, so a scale change cannot leave a stale region.
+#[cfg(windows)]
+static REGION: parking_lot::Mutex<Option<(HoverRect, bool, bool)>> = parking_lot::Mutex::new(None);
+
+/// The notch window's handle, stored at the first placement (0 until then).
+#[cfg(windows)]
+static NOTCH_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// The region (physical pixels) last handed to the system, to skip a repeat.
+#[cfg(windows)]
+static APPLIED_REGION: parking_lot::Mutex<Option<(i32, i32, i32, i32)>> =
+    parking_lot::Mutex::new(None);
+
+/// Remembers the region the frontend reported (the visible extent, whether a
+/// spring is running, whether the panel is expanded); the next `place`
+/// applies it.
+pub fn remember_region(region: Option<HoverRect>, spring: bool, expanded: bool) {
+    #[cfg(windows)]
+    if let Some(region) = region {
+        *REGION.lock() = Some((region, spring, expanded));
+    }
+    #[cfg(not(windows))]
+    let _ = (region, spring, expanded);
+}
+
+/// Windows: clips the window to `rect` (left, top, right, bottom in physical
+/// pixels). Outside it nothing is painted and clicks fall through to the
+/// window underneath: the window is wider than the panel so that the open
+/// panel never needs a resize (see `notch_frame`).
+#[cfg(windows)]
+fn apply_region(window: &WebviewWindow, rect: (i32, i32, i32, i32)) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
+
+    // `hwnd()` waits on the main thread, so it is asked once and kept for the
+    // cursor loop (`notch_visible`).
+    let mut hwnd = NOTCH_HWND.load(std::sync::atomic::Ordering::Acquire);
+    if hwnd == 0 {
+        let Ok(handle) = window.hwnd() else { return };
+        // A raw pointer is not `Send`; carry the handle's value instead.
+        hwnd = handle.0 as isize;
+        NOTCH_HWND.store(hwnd, std::sync::atomic::Ordering::Release);
+    }
+    if *APPLIED_REGION.lock() == Some(rect) {
+        return;
+    }
+    let queued = window.run_on_main_thread(move || {
+        // SAFETY: `hwnd` is this window's own handle and the window outlives
+        // the app's event loop; this runs on the main thread, which owns it.
+        // `CreateRectRgn` returns a fresh region (or null, checked). On
+        // success `SetWindowRgn` takes ownership of it, so it must not be
+        // freed or reused; on failure it is still ours and is deleted.
+        unsafe {
+            install_no_caption(hwnd as HWND);
+            let region = CreateRectRgn(rect.0, rect.1, rect.2, rect.3);
+            if region.is_null() {
+                log_region_failure("CreateRectRgn");
+                return;
+            }
+            if SetWindowRgn(hwnd as HWND, region, 1) == 0 {
+                DeleteObject(region);
+                log_region_failure("SetWindowRgn");
+                return;
+            }
+        }
+        // Only a region the system accepted counts as applied, so a failure
+        // is tried again with the next report.
+        *APPLIED_REGION.lock() = Some(rect);
+    });
+    let _ = queued;
+}
+
+/// Logs the first region failure only; a failing call would repeat on every
+/// report otherwise.
+#[cfg(windows)]
+fn log_region_failure(call: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if !LOGGED.swap(true, Ordering::AcqRel) {
+        crate::log::line(&format!(
+            "notch: {call} failed, the window keeps its region"
+        ));
+    }
+}
+
+/// Id of our window subclass (any fixed value; one per window and procedure).
+#[cfg(windows)]
+const NO_CAPTION_SUBCLASS_ID: usize = 0x7669_7461;
+
+/// Stops Windows painting a classic caption (icon, title, buttons) over the
+/// panel.
+///
+/// tao leaves `WS_CAPTION | WS_SYSMENU` on an undecorated window and hands
+/// `WM_NCACTIVATE` to `DefWindowProc`. As long as DWM renders the non-client
+/// area that draws nothing, but a window region (`SetWindowRgn`) turns DWM's
+/// rendering off, so on every (de)activation -- a click elsewhere after
+/// pinning -- `DefWindowProc` painted the basic caption. The notch has no
+/// non-client area, so painting it is suppressed here.
+///
+/// SAFETY (callers): `hwnd` is this process's notch window and this runs on
+/// the thread that owns it (the main thread).
+#[cfg(windows)]
+unsafe fn install_no_caption(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+
+    // Subclasses chain and the last one installed runs first, so ours sees
+    // every message before tao's. Once is enough: the window never changes.
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
+    if INSTALLED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // SAFETY: valid hwnd on its own thread (see above); `no_caption_proc` has
+    // the `SUBCLASSPROC` signature and ABI and outlives the window.
+    if unsafe { SetWindowSubclass(hwnd, Some(no_caption_proc), NO_CAPTION_SUBCLASS_ID, 0) } == 0 {
+        INSTALLED.store(false, Ordering::Release);
+    }
+}
+
+/// The subclass procedure: `WM_NCACTIVATE` goes on with lParam -1 ("do not
+/// repaint the non-client area"; tao still reads wParam to track focus),
+/// `WM_NCPAINT` is swallowed, the rest is untouched.
+#[cfg(windows)]
+unsafe extern "system" fn no_caption_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    _id: usize,
+    _data: usize,
+) -> isize {
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_NCACTIVATE, WM_NCDESTROY, WM_NCPAINT};
+
+    // SAFETY: Windows calls this on the window's thread with its own hwnd;
+    // `DefSubclassProc` passes the message down the chain, and the subclass
+    // is removed on `WM_NCDESTROY` as the documentation requires.
+    unsafe {
+        match msg {
+            WM_NCACTIVATE => DefSubclassProc(hwnd, msg, wparam, -1),
+            WM_NCPAINT => 0,
+            WM_NCDESTROY => {
+                RemoveWindowSubclass(hwnd, Some(no_caption_proc), NO_CAPTION_SUBCLASS_ID);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+        }
     }
 }
 
@@ -995,4 +1646,408 @@ pub fn open_settings(app: &AppHandle) -> tauri::Result<()> {
     });
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LAPTOP: WorkArea = WorkArea {
+        x: 0,
+        y: 0,
+        width: 2560,
+    };
+
+    fn at(top_offset: i32, horizontal_offset: i32) -> Placement {
+        Placement {
+            top_offset,
+            horizontal_offset,
+        }
+    }
+
+    fn frame(x: i32, y: i32, width: u32, height: u32) -> Frame {
+        Frame {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// The frame for a window that IS the panel (no slack): the values
+    /// measured on Windows, and what Linux gets.
+    fn frame_of(area: WorkArea, scale: f64, size: (u32, u32), placement: Placement) -> Frame {
+        notch_frame(area, scale, size, 0.0, placement)
+    }
+
+    /// A Windows window: the open panel (`open` wide) plus 26 of slack.
+    fn window_of(area: WorkArea, scale: f64, open: u32, placement: Placement) -> Frame {
+        notch_frame(area, scale, (open + 52, 66), 26.0, placement)
+    }
+
+    fn panel(left: f64, width: f64, height: f64) -> Option<HoverRect> {
+        Some(HoverRect {
+            left,
+            width,
+            height,
+        })
+    }
+
+    // The expected values are the rects measured on Windows.
+
+    #[test]
+    fn centred_on_the_work_area_at_its_scale() {
+        assert_eq!(
+            frame_of(LAPTOP, 1.25, (240, 66), at(0, 0)),
+            frame(1130, 0, 300, 83)
+        );
+        assert_eq!(
+            frame_of(LAPTOP, 1.25, (900, 66), at(0, 0)),
+            frame(717, 0, 1125, 83)
+        );
+        let uhd = WorkArea {
+            x: 0,
+            y: 0,
+            width: 3840,
+        };
+        assert_eq!(
+            frame_of(uhd, 1.5, (240, 66), at(0, 0)),
+            frame(1740, 0, 360, 99)
+        );
+        let plain = WorkArea {
+            x: 0,
+            y: 0,
+            width: 1920,
+        };
+        assert_eq!(
+            frame_of(plain, 1.0, (240, 66), at(0, 0)),
+            frame(840, 0, 240, 66)
+        );
+    }
+
+    #[test]
+    fn offsets_are_scaled_and_clamped_flush_to_the_edges() {
+        assert_eq!(frame_of(LAPTOP, 1.25, (240, 66), at(0, -5000)).x, 0);
+        assert_eq!(frame_of(LAPTOP, 1.25, (240, 66), at(0, 5000)).x, 2260);
+        assert_eq!(frame_of(LAPTOP, 1.25, (900, 66), at(0, 5000)).x, 1435);
+        // A small nudge is scaled: 100 logical px is 125 physical.
+        assert_eq!(frame_of(LAPTOP, 1.25, (240, 66), at(0, 100)).x, 1255);
+        assert_eq!(frame_of(LAPTOP, 1.25, (240, 66), at(400, 0)).y, 500);
+    }
+
+    #[test]
+    fn a_work_area_that_does_not_start_at_zero() {
+        // The laptop below a primary 4K screen, and a taskbar on the left.
+        let below = WorkArea {
+            x: 585,
+            y: 2160,
+            width: 2560,
+        };
+        assert_eq!(
+            frame_of(below, 1.25, (240, 66), at(0, 0)),
+            frame(1715, 2160, 300, 83)
+        );
+        let left_of_primary = WorkArea {
+            x: -1920,
+            y: 0,
+            width: 1920,
+        };
+        assert_eq!(
+            frame_of(left_of_primary, 1.0, (240, 66), at(0, -5000)).x,
+            -1920
+        );
+        assert_eq!(
+            frame_of(left_of_primary, 1.0, (240, 66), at(0, 5000)).x,
+            -240
+        );
+    }
+
+    #[test]
+    fn a_work_area_above_the_primary_or_below_a_top_taskbar() {
+        // The 4K screen above the laptop, as seen with it as the primary, and a
+        // taskbar docked at the top (the work area starts 48 px down).
+        let above = WorkArea {
+            x: -586,
+            y: -2160,
+            width: 3840,
+        };
+        assert_eq!(
+            frame_of(above, 1.5, (240, 66), at(0, 0)),
+            frame(1154, -2160, 360, 99)
+        );
+        assert_eq!(frame_of(above, 1.5, (240, 66), at(10, 0)).y, -2145);
+        let under_taskbar = WorkArea {
+            x: 0,
+            y: 48,
+            width: 1920,
+        };
+        assert_eq!(
+            frame_of(under_taskbar, 1.0, (240, 66), at(0, 0)),
+            frame(840, 48, 240, 66)
+        );
+    }
+
+    #[test]
+    fn a_window_wider_than_the_work_area_starts_at_its_left_edge() {
+        let small = WorkArea {
+            x: 100,
+            y: 0,
+            width: 800,
+        };
+        for offset in [-5000, 0, 5000] {
+            assert_eq!(
+                frame_of(small, 1.0, (900, 66), at(0, offset)).x,
+                100,
+                "{offset}"
+            );
+        }
+    }
+
+    #[test]
+    fn frames_a_pixel_apart_are_the_same() {
+        let a = frame(1130, 0, 300, 83);
+        assert!(same_frame(a, frame(1131, 0, 299, 82)));
+        assert!(!same_frame(a, frame(1132, 0, 300, 83)));
+        assert!(!same_frame(a, frame(1130, 0, 360, 99)));
+    }
+
+    #[test]
+    fn the_window_is_placed_for_the_open_panel() {
+        // 700 wide open, 26 of slack each side: 752.
+        let centred = window_of(LAPTOP, 1.0, 700, at(0, 0));
+        assert_eq!(centred, frame((2560 - 700) / 2 - 26, 0, 752, 66));
+        // Clamped: the OPEN panel is flush, so the window sticks out by the slack.
+        assert_eq!(window_of(LAPTOP, 1.0, 700, at(0, -5000)).x, -26);
+        assert_eq!(window_of(LAPTOP, 1.0, 700, at(0, 5000)).x, 2560 - 700 - 26);
+        // At 125 % the slack is 33 physical px (32.5 rounded).
+        let scaled = window_of(LAPTOP, 1.25, 700, at(0, 0));
+        assert_eq!(scaled.width, (752.0f64 * 1.25) as u32);
+        // 940 wide: the open panel is 940 - 2 * 33 = 874.
+        assert_eq!(scaled.x, (2560 - 874) / 2 - 33);
+    }
+
+    #[test]
+    fn the_window_does_not_move_with_the_bar_width() {
+        // Only the open panel decides it: the same open width, any collapsed one.
+        let a = window_of(LAPTOP, 1.0, 900, at(0, 120));
+        let b = notch_frame(LAPTOP, 1.0, (952, 300), 26.0, at(0, 120));
+        assert_eq!((a.x, a.width), (b.x, b.width));
+    }
+
+    /// The frontend's rule for the panel's left, in window px.
+    fn panel_left(space: NotchSpace, width: f64) -> f64 {
+        (space.center - width / 2.0).clamp(
+            space.area_left,
+            (space.area_right - width).max(space.area_left),
+        )
+    }
+
+    #[test]
+    fn the_panel_left_follows_the_window_for_every_width() {
+        for (scale, offset) in [
+            (1.0, 0),
+            (1.25, 100),
+            (1.5, -5000),
+            (1.0, 5000),
+            (1.25, -80),
+        ] {
+            let area = LAPTOP;
+            let frame = window_of(area, scale, 700, at(0, offset));
+            let space = notch_space(area, scale, frame, at(0, offset));
+            // The open panel sits at the slack, whatever the clamp did.
+            let open = panel_left(space, 700.0);
+            assert!((open - 26.0).abs() <= 1.0, "{scale} {offset}: {open}");
+            // A collapsed bar is clamped to the screen, not to the window.
+            let bar = panel_left(space, 240.0);
+            let on_screen = frame.x as f64 / scale + bar;
+            let screen = area.x as f64 / scale;
+            assert!(on_screen >= screen - 1.0, "{scale} {offset}");
+            assert!(
+                on_screen + 240.0 <= (area.x as f64 + area.width as f64) / scale + 1.0,
+                "{scale} {offset}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_collapsed_bar_reaches_the_edge_the_open_panel_cannot() {
+        let space = notch_space(
+            LAPTOP,
+            1.0,
+            window_of(LAPTOP, 1.0, 700, at(0, 5000)),
+            at(0, 5000),
+        );
+        // Screen right edge is area_right; the bar ends flush against it.
+        assert_eq!(panel_left(space, 240.0) + 240.0, space.area_right);
+        assert_eq!(panel_left(space, 700.0) + 700.0, space.area_right);
+        let left = notch_space(
+            LAPTOP,
+            1.0,
+            window_of(LAPTOP, 1.0, 700, at(0, -5000)),
+            at(0, -5000),
+        );
+        assert_eq!(panel_left(left, 240.0), left.area_left);
+    }
+
+    /// A 240 bar in the middle of a 752 window on the laptop: window x 1154,
+    /// the panel at 26..266 inside it, 34 high.
+    fn bar_region(spring: bool) -> Option<(HoverRect, bool, bool)> {
+        panel(26.0, 240.0, 34.0).map(|rect| (rect, spring, false))
+    }
+
+    #[test]
+    fn at_rest_the_region_is_the_visible_panel_only() {
+        let f = frame(1154, 0, 752, 60);
+        assert_eq!(
+            region_rect(f, LAPTOP, 1.0, 26.0, bar_region(false)),
+            (26, 0, 266, 34)
+        );
+        // Scaled, rounded.
+        let f = frame(1154, 0, 940, 75);
+        assert_eq!(
+            region_rect(f, LAPTOP, 1.25, 26.0, bar_region(false)),
+            (33, 0, 333, 43)
+        );
+    }
+
+    #[test]
+    fn an_expanded_panel_keeps_room_for_its_shadow_at_rest() {
+        let f = frame(1154, 0, 752, 326);
+        let open = |expanded| {
+            Some((
+                HoverRect {
+                    left: 26.0,
+                    width: 700.0,
+                    height: 300.0,
+                },
+                false,
+                expanded,
+            ))
+        };
+        // Collapsed: nothing around it. Expanded: 16 left, right and below.
+        assert_eq!(
+            region_rect(f, LAPTOP, 1.0, 26.0, open(false)),
+            (26, 0, 726, 300)
+        );
+        assert_eq!(
+            region_rect(f, LAPTOP, 1.0, 26.0, open(true)),
+            (10, 0, 742, 316)
+        );
+        // Scaled like the rest.
+        let f = frame(1154, 0, 940, 408);
+        let (left, _, _, bottom) = region_rect(f, LAPTOP, 1.25, 26.0, open(true));
+        assert_eq!((left, bottom), (33 - 20, 375 + 20));
+        // Against a clamped edge the pad stops at the work area.
+        let f = frame(-26, 0, 752, 326);
+        assert_eq!(
+            region_rect(f, LAPTOP, 1.0, 26.0, open(true)),
+            (26, 0, 742, 316)
+        );
+    }
+
+    #[test]
+    fn during_a_spring_the_region_adds_the_slack() {
+        let f = frame(1154, 0, 752, 60);
+        // The union of the shapes (here the open one, 0..752 at 300 high) is
+        // what the frontend reports; Rust adds 26 left, right and below.
+        let open = Some((
+            HoverRect {
+                left: 26.0,
+                width: 700.0,
+                height: 300.0,
+            },
+            true,
+            true,
+        ));
+        let f_open = frame(1154, 0, 752, 326);
+        assert_eq!(
+            region_rect(f_open, LAPTOP, 1.0, 26.0, open),
+            (0, 0, 752, 326)
+        );
+        assert_eq!(
+            region_rect(f, LAPTOP, 1.0, 26.0, bar_region(true)),
+            (0, 0, 292, 60)
+        );
+    }
+
+    #[test]
+    fn the_region_never_leaves_the_work_area_or_the_window() {
+        // A bar flush against the left edge: the window sticks out by 26.
+        let f = frame(-26, 0, 752, 60);
+        let flush = panel(26.0, 240.0, 34.0).map(|rect| (rect, true, false));
+        // Springing, the left slack would reach 26 px past the screen: clamped.
+        assert_eq!(region_rect(f, LAPTOP, 1.0, 26.0, flush), (26, 0, 292, 60));
+        // Right edge, with a second monitor to the right of the work area.
+        let f = frame(2560 - 700 - 26, 0, 752, 60);
+        let bar = panel(486.0, 240.0, 34.0).map(|rect| (rect, true, false));
+        let (_, _, right, _) = region_rect(f, LAPTOP, 1.0, 26.0, bar);
+        assert_eq!(right, 726);
+        // Work area that is not at 0 (a taskbar on the left).
+        let area = WorkArea {
+            x: 48,
+            y: 0,
+            width: 1872,
+        };
+        let f = frame(22, 0, 752, 60);
+        let (left, _, _, _) = region_rect(f, area, 1.0, 26.0, flush);
+        assert_eq!(left, 26);
+        // No report yet: the window, clamped the same way.
+        assert_eq!(region_rect(f, area, 1.0, 26.0, None), (26, 0, 752, 60));
+    }
+
+    fn zone_for(area: WorkArea, scale: f64, size: (u32, u32), hover: Option<HoverRect>) -> Zone {
+        let frame = notch_frame(area, scale, size, 26.0, at(0, 0));
+        hover_zone(frame, scale, hover)
+    }
+
+    #[test]
+    fn the_hover_zone_is_the_panel_at_each_scale() {
+        // A 240 bar centred in a 752 window: it starts 256 px in.
+        for (scale, width) in [(1.0, 240.0), (1.25, 300.0), (1.5, 360.0)] {
+            let zone = zone_for(LAPTOP, scale, (752, 66), panel(256.0, 240.0, 40.0));
+            assert_eq!(zone.width, width, "{scale}");
+            assert_eq!(zone.height, (40.0 * scale).round(), "{scale}");
+            assert_eq!(zone.x + zone.width / 2.0, 1280.0, "{scale}");
+        }
+    }
+
+    #[test]
+    fn the_slack_does_not_open_the_zone() {
+        let zone = zone_for(LAPTOP, 1.0, (752, 66), panel(256.0, 240.0, 40.0));
+        // Panel spans 1160..1400, y 0..40.
+        assert_eq!(zone.x, 1160.0);
+        assert!(zone_contains(zone, 1280.0, 10.0));
+        assert!(zone_contains(zone, 1160.0, 0.0));
+        assert!(!zone_contains(zone, 1150.0, 10.0));
+        assert!(!zone_contains(zone, 1410.0, 10.0));
+        assert!(!zone_contains(zone, 1280.0, 50.0));
+    }
+
+    #[test]
+    fn the_zone_follows_a_work_area_that_does_not_start_at_zero() {
+        let below = WorkArea {
+            x: 585,
+            y: 2160,
+            width: 2560,
+        };
+        let zone = zone_for(below, 1.25, (752, 66), panel(256.0, 240.0, 40.0));
+        assert_eq!(zone.y, 2160.0);
+        assert_eq!(zone.x + zone.width / 2.0, 585.0 + 1280.0);
+        assert!(zone_contains(zone, 585.0 + 1280.0, 2165.0));
+        assert!(!zone_contains(zone, 1280.0, 5.0));
+    }
+
+    #[test]
+    fn without_a_report_the_zone_is_the_whole_window() {
+        let frame = frame(100, 0, 268, 34);
+        assert_eq!(
+            hover_zone(frame, 1.0, None),
+            Zone {
+                x: 100.0,
+                y: 0.0,
+                width: 268.0,
+                height: 34.0
+            }
+        );
+    }
 }

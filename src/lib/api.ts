@@ -1,9 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  Asked,
+  AiCommandFound,
   AppConfig,
   DisplayMode,
   NotchMetrics,
+  PromptSections,
+  PromptView,
   ProviderKind,
   Snapshot,
   TickerItem,
@@ -41,6 +45,10 @@ export const getConfig = () => invoke<AppConfig>("get_config");
 export const saveConfig = (config: AppConfig) =>
   invoke<AppConfig>("save_config", { config });
 
+/** Rust is the judge; a refused command rejects with the message to show. */
+export const validateAiCommand = (argv: string[]) =>
+  invoke<AiCommandFound>("validate_ai_command", { argv });
+
 export const getTokenStates = () => invoke<TokenStates>("get_token_states");
 export const setToken = (provider: ProviderKind, token: string) =>
   invoke<TokenState>("set_token", { provider, token });
@@ -66,6 +74,37 @@ export const jobTrace = (
 ) => invoke<string>("job_trace", { projectId, pipelineId, jobId });
 
 /**
+ * Builds the failure prompt of a failed job (Labs: AI help). Rust fetches the
+ * raw log itself; no log is passed in.
+ */
+export const prepareFailurePrompt = (
+  projectId: string,
+  pipelineId: number,
+  jobId: number,
+) =>
+  invoke<PromptView>("prepare_failure_prompt", {
+    projectId,
+    pipelineId,
+    jobId,
+  });
+
+/** Rebuilds the prepared prompt for other sections; no network. */
+export const buildFailurePrompt = (
+  promptId: number,
+  sections: PromptSections,
+) => invoke<PromptView>("build_failure_prompt", { promptId, sections });
+
+/**
+ * Opens the user's AI tool in a new window with the prompt the preview shows.
+ * Rust takes the command from the saved settings.
+ */
+export const askAi = (
+  promptId: number,
+  sections: PromptSections,
+  launchId: number,
+) => invoke<Asked>("ask_ai", { promptId, sections, launchId });
+
+/**
  * The panel's visible rectangle inside the window, in CSS px relative to the
  * window's top-left. The window is intentionally larger than the panel (spring
  * slack + lagging shrink); Rust's cursor watcher needs the panel, not the frame.
@@ -76,11 +115,37 @@ export interface HoverRect {
   height: number;
 }
 
+/**
+ * Windows: the room the panel is laid out in, in px from the window's left
+ * edge: the work area's extent and where the bar wants its centre.
+ */
+export interface NotchSpace {
+  areaLeft: number;
+  areaRight: number;
+  center: number;
+}
+
 export const setNotchSize = (
   width: number,
   height: number,
   hover?: HoverRect,
-) => invoke<void>("set_notch_size", { width, height, hover });
+  region?: HoverRect,
+  spring?: boolean,
+  expanded?: boolean,
+) =>
+  invoke<NotchSpace>("set_notch_size", {
+    width,
+    height,
+    hover,
+    region,
+    spring,
+    expanded,
+  });
+/** Windows: the notch's room changed without a size report (a moved slider). */
+export const onNotchSpace = (
+  fn: (space: NotchSpace) => void,
+): Promise<UnlistenFn> =>
+  listen<NotchSpace>("notch://space", (event) => fn(event.payload));
 export const setNotchVisible = (visible: boolean) =>
   invoke<void>("set_notch_visible", { visible });
 

@@ -262,6 +262,51 @@ body {
     box-shadow var(--grow-close) ease-out;
 }
 
+/**
+ * Windows: the panel is no longer the window's width. The window is FIXED
+ * (the open panel plus the spring slack on each side; Rust clips it to the visible
+ * panel), and the panel springs inside it: `left` and `width` are both
+ * targets (`--win-left`, `--win-w`) on the same spring as the height, the
+ * open spring while opening and the close spring going back. The frontend
+ * clamps `left` into the work area, so the panel grows from its centre, or
+ * away from the edge it is against. Hover comes from Rust on Windows
+ * (`notch::watch_display`), so the panel's edges sweeping across a still
+ * cursor cannot fire enter/leave pairs.
+ */
+.panel.panel--win {
+  width: var(--win-w);
+  left: var(--win-left);
+  transition:
+    left var(--grow-close) var(--spring-close),
+    width var(--grow-close) var(--spring-close),
+    height var(--grow-close) var(--spring-close),
+    box-shadow 180ms ease-out;
+}
+.panel.panel--win.panel--open {
+  transition:
+    left var(--grow-open) var(--spring-open),
+    width var(--grow-open) var(--spring-open),
+    height var(--grow-open) var(--spring-open),
+    box-shadow var(--grow-close) ease-out;
+}
+/**
+ * The body keeps its open width (`--open-w`) while the panel's left and width
+ * spring, so it must not move on screen: it is shifted by how far the panel's
+ * left is from the open panel's left (`--body-x`), on the SAME curve and
+ * duration, so the two cancel out. A body that mounts as the panel opens
+ * starts from the offset the collapsed panel had (`--body-from`).
+ */
+.panel.panel--win .body {
+  margin-left: var(--body-x);
+  transition: margin-left var(--grow-close) var(--spring-close);
+}
+.panel.panel--win.panel--open .body {
+  transition: margin-left var(--grow-open) var(--spring-open);
+  @starting-style {
+    margin-left: var(--body-from);
+  }
+}
+
 /* Notched Mac: the panel aligns to the NOTCH, not the window. */
 .panel--notched {
   /**
@@ -1261,7 +1306,11 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .panel {
+  .panel,
+  .panel.panel--win,
+  .panel.panel--win.panel--open,
+  .panel.panel--win .body,
+  .panel.panel--win.panel--open .body {
     transition: none;
   }
   .body,
@@ -1757,8 +1806,88 @@ button.has-badge b {
   font-size: 11px;
 }
 
-.trace__close {
+.trace__close,
+.trace__ask {
   margin-left: auto;
+}
+
+/* ------------------------------------------------------ prompt preview --- */
+
+.prompt__head {
+  flex-wrap: wrap;
+}
+
+.prompt__stats {
+  margin-left: auto;
+  color: var(--fg-faint);
+  font-size: 11px;
+}
+
+.prompt__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.prompt__chip--on {
+  color: var(--fg);
+  border-color: var(--fg-faint);
+}
+
+.prompt__foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--line);
+}
+
+.prompt__note {
+  flex: 1;
+  color: var(--fg-faint);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.prompt__error {
+  color: var(--bad);
+}
+
+.prompt__actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+/* `button.primary` is sized for the settings page; here it sits in a row. */
+.prompt__actions button.primary {
+  font-size: 11px;
+  padding: 3px 10px;
+}
+
+.prompt__actions--end {
+  margin-left: auto;
+}
+
+/* Never cut off: a flag at the end of the command must stay reachable. */
+.prompt__runs {
+  padding: 5px 10px;
+  border-top: 1px solid var(--line);
+  overflow-x: auto;
+  white-space: pre;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--fg-dim);
+  user-select: text;
+}
+
+.prompt__sent {
+  margin: 0;
+  padding: 14px 10px;
+  font-size: 12px;
+  color: var(--fg-dim);
 }
 
 .trace__body {
@@ -1948,6 +2077,34 @@ button.primary {
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 6px 6px;
+}
+
+/* The AI tool field: one argument per line, so a monospace box that keeps the
+   lines as typed. */
+.settings textarea {
+  width: 100%;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 9px;
+  resize: vertical;
+}
+
+.settings textarea.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.settings textarea:focus {
+  outline: 2px solid #1f6feb;
+  outline-offset: -1px;
+}
+
+.settings .labs-heading {
+  margin: 12px 0 6px;
+  font-weight: 600;
 }
 
 .settings input:focus {

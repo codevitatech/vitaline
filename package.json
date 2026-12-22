@@ -1,7 +1,7 @@
 {
   "name": "vitaline",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.3.0",
   "type": "module",
   "description": "Shows GitLab/GitHub/Azure DevOps pipeline status as a notch HUD at the top of the screen (Windows + macOS)",
   "license": "MIT",

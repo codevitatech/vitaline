@@ -7,12 +7,15 @@
 //! which provider doesn't support the requested action.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 
 use crate::azure::Azure;
 use crate::github::Github;
 use crate::gitlab::{ApiJob, Gitlab};
+use crate::http_limit::Trace;
 use crate::model::{
     aggregate, DownstreamInfo, JobInfo, MergeRequestInfo, PipelineInfo, ProviderKind, StageInfo,
 };
@@ -116,7 +119,52 @@ impl Client {
         }
     }
 
-    pub async fn job_trace(&self, id: &str, pipeline_id: u64, job_id: u64) -> Result<String> {
+    /// Fetches the changed files and the job's CI definition of the commit
+    /// `sha`, at once and with a short timeout: one request each, plus one for
+    /// a GitLab project's CI file path the first time.
+    /// Never fails as a whole: a section that cannot be had says why.
+    pub async fn prompt_sections(&self, id: &str, sha: &str, job: &str) -> PromptSections {
+        if !is_sha(sha) {
+            let why = "The pipeline has no commit".to_string();
+            return PromptSections {
+                ci_definition: Err(why.clone()),
+                changed_files: Err(why),
+            };
+        }
+        let (ci_definition, changed_files) = tokio::join!(
+            async {
+                match self {
+                    Client::Gitlab(c) => {
+                        within_timeout("CI job definition", c.ci_job_definition(id, sha, job))
+                            .await
+                            .and_then(|fetched| fetched)
+                    }
+                    Client::Github(_) => Err(not_available("GitHub")),
+                    Client::Azure(_) => Err(not_available("Azure DevOps")),
+                }
+            },
+            async {
+                let files = match self {
+                    Client::Gitlab(c) => {
+                        within_timeout("Changed files", c.changed_files(id, sha)).await
+                    }
+                    Client::Github(c) => {
+                        within_timeout("Changed files", c.changed_files(id, sha)).await
+                    }
+                    // The build's changes list commits, not files.
+                    Client::Azure(_) => Err(not_available("Azure DevOps")),
+                };
+                files.map(ChangedFiles::into_lines)
+            }
+        );
+        PromptSections {
+            ci_definition,
+            changed_files,
+        }
+    }
+
+    /// The whole kept log; the caller decides how much of it to show.
+    pub async fn job_trace(&self, id: &str, pipeline_id: u64, job_id: u64) -> Result<Trace> {
         match self {
             Client::Gitlab(c) => c.job_trace(id, job_id).await,
             Client::Github(c) => c.job_trace(id, job_id).await,
@@ -127,6 +175,68 @@ impl Client {
 
 fn unsupported(provider: &str, what: &str) -> anyhow::Error {
     anyhow!("The {provider} API doesn't support {what}.")
+}
+
+// --------------------------------------------------------- prompt sections --
+
+/// The preview opens without a section rather than wait longer than this.
+const SECTION_TIMEOUT: Duration = Duration::from_secs(6);
+/// The most changed paths a prompt lists.
+const MAX_CHANGED_FILES: usize = 300;
+
+/// The paths a commit changed, as far as one request lists them.
+#[derive(Debug, PartialEq)]
+pub struct ChangedFiles {
+    pub paths: Vec<String>,
+    /// The provider may have more than `paths`.
+    pub more: bool,
+}
+
+impl ChangedFiles {
+    /// The lines of the prompt section: the paths, then what was left out.
+    pub fn into_lines(self) -> Vec<String> {
+        let mut lines = self.paths;
+        let left = lines.len().saturating_sub(MAX_CHANGED_FILES);
+        lines.truncate(MAX_CHANGED_FILES);
+        if self.more {
+            // One request does not say how many there are.
+            lines.push("…and more".to_string());
+        } else if left > 0 {
+            lines.push(format!("…and {left} more"));
+        }
+        lines
+    }
+}
+
+/// What the preview's two fetched sections got: the data, or why there is none.
+pub struct PromptSections {
+    pub ci_definition: Result<String, String>,
+    pub changed_files: Result<Vec<String>, String>,
+}
+
+/// Runs one section fetch; a failure or a slow answer becomes the text its
+/// disabled chip shows.
+async fn within_timeout<T>(
+    what: &str,
+    fetch: impl Future<Output = Result<T>>,
+) -> Result<T, String> {
+    let why = match tokio::time::timeout(SECTION_TIMEOUT, fetch).await {
+        Ok(Ok(data)) => return Ok(data),
+        Ok(Err(err)) => err.to_string(),
+        Err(_) => "timed out".to_string(),
+    };
+    let text = format!("{what} could not be fetched: {why}");
+    crate::log::line(&text);
+    Err(text)
+}
+
+fn not_available(provider: &str) -> String {
+    format!("Not available for {provider}")
+}
+
+/// A commit SHA from a server goes into a request path only when it is one.
+fn is_sha(sha: &str) -> bool {
+    (7..=64).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 // ------------------------------------------------------------------ gitlab --
@@ -361,6 +471,27 @@ mod tests {
     }
 
     #[test]
+    fn changed_files_are_capped_and_say_what_is_left_out() {
+        let lines = |n: usize, more| {
+            let paths = (0..n).map(|i| format!("f{i}")).collect();
+            ChangedFiles { paths, more }.into_lines()
+        };
+        assert_eq!(lines(2, false), ["f0", "f1"]);
+        assert_eq!(lines(2, true), ["f0", "f1", "…and more"]);
+        let many = lines(302, false);
+        assert_eq!((many.len(), many[300].as_str()), (301, "…and 2 more"));
+        assert_eq!(lines(302, true)[300], "…and more");
+    }
+
+    #[test]
+    fn only_a_commit_sha_is_put_into_a_request() {
+        assert!(is_sha("0123456789abcdef0123456789abcdef01234567"));
+        for bad in ["", "abc", "../../user", "main", "0123456?x=1"] {
+            assert!(!is_sha(bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn retry_does_not_disturb_stage_order() {
         // build(1) -> test(2,3) flow; then the build job was retried with id 9.
         let jobs = vec![
@@ -409,5 +540,150 @@ mod tests {
         let stages = group_stages(&jobs);
         let names: Vec<&str> = stages.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["first", "second", "third"]);
+    }
+
+    /// The status and body for a request's first line.
+    type Answer = fn(&str) -> (u16, String);
+
+    /// Serves `requests` requests from `127.0.0.1`, each answered by `answer`
+    /// from the request's first line.
+    fn serve(requests: usize, answer: Answer) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for _ in 0..requests {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = stream.read(&mut chunk).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&chunk[..n]);
+                }
+                let request = String::from_utf8_lossy(&request).into_owned();
+                let (status, body) = answer(request.lines().next().unwrap_or_default());
+                // The redirect case points at a port nothing is asked on.
+                let location = if (300..400).contains(&status) {
+                    "Location: https://127.0.0.1:1/api/v4/user\r\n"
+                } else {
+                    ""
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\n{location}Content-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        base
+    }
+
+    fn gitlab_at(base: String) -> Client {
+        let http = crate::http_policy::client_builder()
+            .redirect(crate::http_policy::redirect_policy())
+            .no_proxy()
+            .build()
+            .unwrap();
+        Client::Gitlab(Gitlab::new(http, base, "t0ken".into()))
+    }
+
+    #[test]
+    fn a_failing_section_says_why_for_each_status() {
+        let cases: [(Answer, &str); 4] = [
+            (|_| (401, String::new()), "token is invalid or expired"),
+            (|_| (403, String::new()), "token lacks permission"),
+            (|_| (404, String::new()), "doesn't exist"),
+            (|_| (429, String::new()), "rate limit"),
+        ];
+        for (answer, expected) in cases {
+            let client = gitlab_at(serve(2, answer));
+            let got = tauri::async_runtime::block_on(client.prompt_sections("1", "abcdef1", "job"));
+            for why in [
+                got.ci_definition.unwrap_err(),
+                got.changed_files.unwrap_err(),
+            ] {
+                assert!(why.contains("could not be fetched"), "{why}");
+                assert!(why.contains(expected), "{why}");
+                assert!(!why.contains("t0ken"), "{why}");
+            }
+        }
+    }
+
+    /// What a self-managed `http://` GitLab that redirects to https now shows.
+    #[test]
+    fn an_http_gitlab_that_redirects_to_https_is_told_to_check_the_address() {
+        let client = gitlab_at(serve(1, |_| (301, String::new())));
+        let error = tauri::async_runtime::block_on(client.current_user()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "GitLab 301: the server redirected to https://127.0.0.1:1, which is not followed \
+             to protect your token. Check the server address in Settings."
+        );
+    }
+
+    #[test]
+    fn an_early_error_in_a_long_log_reaches_the_prompt() {
+        let client = gitlab_at(serve(1, |_| {
+            let noise = "cleanup step\n".repeat(400);
+            (200, format!("error: the root cause\n{noise}"))
+        }));
+        let trace = tauri::async_runtime::block_on(client.job_trace("1", 1, 2)).unwrap();
+        let log = crate::commands::prompt_log(trace);
+        let prepared = crate::prompt::prepare(crate::prompt::PromptInput {
+            provider: "GitLab".into(),
+            project: "group/app".into(),
+            pipeline_id: 1,
+            git_ref: "main".into(),
+            sha: "abcdef1".into(),
+            commit_title: None,
+            job_name: "job".into(),
+            stage: "test".into(),
+            duration_s: None,
+            log,
+            ci_definition: None,
+            changed_files: None,
+        });
+        let built = prepared.build(&Default::default(), crate::prompt::CAP_UNIX);
+        assert!(built.text.contains("error: the root cause"));
+    }
+
+    fn local_http() -> reqwest::Client {
+        crate::http_policy::client_builder()
+            .redirect(crate::http_policy::redirect_policy())
+            .no_proxy()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn every_provider_returns_the_whole_log_and_the_view_shows_its_end() {
+        type At = fn(String) -> Client;
+        let providers: [(At, &str); 3] = [
+            (gitlab_at, "1"),
+            (
+                |base| Client::Github(Github::new(local_http(), base, "t0ken".into())),
+                "o/r",
+            ),
+            (
+                |base| Client::Azure(Azure::new(local_http(), base, "t0ken".into())),
+                "p",
+            ),
+        ];
+        for (at, project) in providers {
+            let client = at(serve(1, |_| {
+                let noise = "cleanup step\n".repeat(400);
+                (200, format!("error: the root cause\n{noise}"))
+            }));
+            let trace = tauri::async_runtime::block_on(client.job_trace(project, 1, 2)).unwrap();
+            let log = crate::commands::prompt_log(trace.clone());
+            assert!(log.starts_with("error: the root cause\n"), "{project}");
+            let view = crate::commands::view_log(trace);
+            assert!(!view.contains("root cause"), "{project}");
+            assert_eq!(view.matches("cleanup step").count(), 200, "{project}");
+        }
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "vitaline"
-version = "0.2.1"
+version = "0.3.0"
 description = "Shows GitLab/GitHub/Azure DevOps pipeline status as a notch at the top of the screen"
 authors = ["yagizkambak"]
 license = "MIT"
@@ -54,8 +54,31 @@ keyring = { version = "3", features = ["apple-native", "windows-native"] }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
 
+[target.'cfg(windows)'.dependencies]
+# Already in the lock file through tauri. Used for: the owner and access-control
+# checks of the AI hand-off folder and its console (handoff/win.rs); clipping
+# the notch window to the visible panel (`SetWindowRgn`) and keeping Windows
+# from painting a caption over it (a window subclass), both in notch.rs; reading
+# the taskbar theme for the tray icon's colour (tray.rs).
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
 [profile.release]
 codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# The mock runtime, to test the per-window command permissions
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

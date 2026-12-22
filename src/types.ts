@@ -100,6 +100,25 @@ export interface AppConfig {
   /** Notch or widget; the other surface is hidden. */
   displayMode: DisplayMode;
   widget: WidgetConfig;
+  /** Experiments, off until turned on (Settings > Labs). */
+  labs: LabsConfig;
+}
+
+/** Where the AI tool is started; mirrors `AiWorkdir` in model.rs. */
+export type AiWorkdir = { kind: "temp" } | { kind: "folder"; path: string };
+
+export interface LabsConfig {
+  /** "AI help for failed jobs". */
+  aiHelp: boolean;
+  /** The user's AI tool: program first, then one argument per entry. */
+  aiCommand: string[];
+  aiWorkdir: AiWorkdir;
+}
+
+/** The answer of `validate_ai_command` when the command passed. */
+export interface AiCommandFound {
+  program: string;
+  toolName: string;
 }
 
 export interface JobInfo {
@@ -211,4 +230,60 @@ export interface NotchMetrics {
   notchWidth: number;
   notchHeight: number;
   menuBarHeight: number;
+}
+
+/** The optional sections of the failure prompt; mirrors `SectionsArg` in commands.rs. */
+export interface PromptSections {
+  context: boolean;
+  errorLines: boolean;
+  logTail: boolean;
+  ciDefinition: boolean;
+  changedFiles: boolean;
+}
+
+/** The failure prompt and its numbers; mirrors `PromptView` in commands.rs. */
+export interface PromptView {
+  promptId: number;
+  /** Exactly what Copy copies. */
+  text: string;
+  bytes: number;
+  capBytes: number;
+  /** Credentials masked in the text. */
+  masked: number;
+  /** Hidden characters removed from the text. */
+  hiddenRemoved: number;
+  trimmedTail: boolean;
+  dropped: string[];
+  /**
+   * False when the required sections alone exceed the cap or, with an AI tool
+   * set on Windows, when its escaped command line would be too long.
+   */
+  fits: boolean;
+  /** The sections this text was built with. */
+  sections: PromptSections;
+  /** Which optional sections have data. */
+  sectionsAvailable: PromptSections;
+  /** Why a fetched section is not available; mirrors `SectionNotes`. */
+  sectionNotes: { ciDefinition: string | null; changedFiles: string | null };
+  /** False on a platform without a hand-off: no "Ask" button. */
+  handoffSupported: boolean;
+  /** What "Ask <tool>" would run; null while the saved command is not valid. */
+  handoff: HandoffInfo | null;
+}
+
+/** Mirrors `HandoffInfo` in commands.rs. */
+export interface HandoffInfo {
+  /** Names this preview; `askAi` sends it back. */
+  launchId: number;
+  toolName: string;
+  /** The program and arguments on one escaped line, `{prompt}` as typed. */
+  command: string;
+  /** The user's folder; null for a new empty one. */
+  workdir: string | null;
+}
+
+/** What `ask_ai` started; mirrors `Asked` in commands.rs. */
+export interface Asked {
+  toolName: string;
+  bytes: number;
 }

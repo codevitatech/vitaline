@@ -14,9 +14,13 @@ use std::collections::HashMap;
 
 use anyhow::{anyhow, Result};
 use base64::Engine;
+use reqwest::header::HeaderValue;
 use reqwest::{Client, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+
+use crate::http_limit::{read_error_body, read_json_body, read_trace, Trace};
+use crate::http_policy::{blocked_redirect, log_client, refused_hop};
 
 use crate::model::{aggregate, JobInfo, MergeRequestInfo, PipelineInfo, StageInfo};
 
@@ -28,7 +32,6 @@ const API: &str = "api-version=7.1";
 /// call (builds, timeline, pull requests) is stable at 7.1 and uses `API`
 /// above; this exists solely for `current_user`.
 const API_PREVIEW: &str = "api-version=7.1-preview.1";
-const TRACE_TAIL_LINES: usize = 200;
 const PR_TOP: u32 = 20;
 
 pub struct Azure {
@@ -305,25 +308,32 @@ impl Azure {
         }
     }
 
-    fn auth(&self) -> String {
+    fn auth(&self) -> Result<HeaderValue> {
         // A PAT goes over Basic auth with an empty username.
         let encoded = base64::engine::general_purpose::STANDARD.encode(format!(":{}", self.token));
-        format!("Basic {encoded}")
+        let mut value = HeaderValue::try_from(format!("Basic {encoded}"))?;
+        // So the header is never printed.
+        value.set_sensitive(true);
+        Ok(value)
     }
 
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Response> {
         let resp = req
-            .header(reqwest::header::AUTHORIZATION, self.auth())
+            .header(reqwest::header::AUTHORIZATION, self.auth()?)
             .header(reqwest::header::USER_AGENT, USER_AGENT)
             .send()
             .await
-            .map_err(|e| anyhow!("Could not reach {}: {}", self.org, e))?;
+            .map_err(|e| match refused_hop(&e) {
+                Some(message) => anyhow!("Azure DevOps: {message}"),
+                // Without the URL: a job log is redirected to a signed one.
+                None => anyhow!("Could not reach {}: {}", self.org, e.without_url()),
+            })?;
         check(resp).await
     }
 
     async fn get_json<T: DeserializeOwned>(&self, url: &str) -> Result<T> {
         let resp = self.send(self.http.get(url)).await?;
-        let body = resp.text().await?;
+        let body = read_json_body(resp).await?;
         serde_json::from_str(&body).map_err(|e| anyhow!("Could not parse Azure's response: {}", e))
     }
 
@@ -380,6 +390,7 @@ impl Azure {
             ))
             .await
             .map(|t| stages_from_timeline(&t.records))
+            .inspect_err(|e| crate::log::line(&format!("Azure timeline not shown: {e}")))
             .unwrap_or_default();
 
         let definition_name = build
@@ -493,7 +504,7 @@ impl Azure {
     }
 
     /// Job id = log id (see stages_from_timeline).
-    pub async fn job_trace(&self, id: &str, build_id: u64, log_id: u64) -> Result<String> {
+    pub async fn job_trace(&self, id: &str, build_id: u64, log_id: u64) -> Result<Trace> {
         if log_id == 0 {
             return Err(anyhow!(
                 "No log yet for this job (it may not have started)."
@@ -507,9 +518,9 @@ impl Azure {
             build_id,
             log_id
         );
-        let resp = self.send(self.http.get(url)).await?;
-        let text = resp.text().await?;
-        Ok(crate::gitlab::tail(&text, TRACE_TAIL_LINES))
+        // The log can be stored on another host.
+        let resp = self.send(log_client().get(url)).await?;
+        read_trace(resp).await
     }
 }
 
@@ -518,7 +529,10 @@ async fn check(resp: Response) -> Result<Response> {
     if status.is_success() {
         return Ok(resp);
     }
-    let body = resp.text().await.unwrap_or_default();
+    if let Some(message) = blocked_redirect(&resp) {
+        return Err(anyhow!("Azure DevOps {}: {}", status.as_u16(), message));
+    }
+    let body = read_error_body(resp).await;
     let detail = serde_json::from_str::<serde_json::Value>(&body)
         .ok()
         .and_then(|v| {
@@ -543,6 +557,18 @@ async fn check(resp: Response) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_token_header_is_marked_sensitive() {
+        let azure = Azure::new(
+            Client::new(),
+            "https://dev.azure.com/o".into(),
+            "t0ken".into(),
+        );
+        let auth = azure.auth().unwrap();
+        assert_eq!(auth, "Basic OnQwa2Vu");
+        assert!(auth.is_sensitive());
+    }
 
     #[test]
     fn status_normalization() {

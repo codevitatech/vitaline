@@ -5,10 +5,11 @@
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::http_limit::Trace;
 use crate::model::{self, AppConfig, DisplayMode, ProviderKind, Snapshot, TokenState, TokenStates};
-use crate::providers::{self, Client};
-use crate::state::AppState;
-use crate::{config, notch, refresh, secrets, widget};
+use crate::providers::{self, Client, PromptSections};
+use crate::state::{AppState, Shown};
+use crate::{aicmd, config, handoff, notch, prompt, refresh, secrets, widget};
 
 /// Emitted after the config changes, so surfaces that render FROM it (the
 /// widget's opacity, the settings window's mode radio) can follow along
@@ -45,13 +46,58 @@ fn client_for_project(app: &AppHandle, project_id: &str) -> Result<Client, Strin
 
 // ------------------------------------------------------------------ settings --
 
+/// What the settings window shows under the AI tool field.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCommandFound {
+    program: String,
+    tool_name: String,
+}
+
+/// Only the settings window may change settings or ask about the AI command.
+/// The notch and widget render text from servers, so a script that got into
+/// them must not be able to store a command that a later hand-off would run.
+fn allowed_caller(label: &str) -> bool {
+    label == notch::SETTINGS_LABEL
+}
+
+const SETTINGS_ONLY: &str = "Settings can only be changed from the settings window";
+
+/// Checks the AI tool command. The result is the message the UI shows: the UI
+/// never decides. May wait up to 3 s for the login shell, hence the blocking
+/// task.
+#[tauri::command]
+pub async fn validate_ai_command(
+    window: tauri::WebviewWindow,
+    argv: Vec<String>,
+) -> Result<AiCommandFound, String> {
+    if !allowed_caller(window.label()) {
+        return Err(SETTINGS_ONLY.to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || aicmd::validate(&argv))
+        .await
+        .map_err(|e| fail("The command could not be checked", e))?
+        .map(|ok| AiCommandFound {
+            program: ok.program.to_string_lossy().into_owned(),
+            tool_name: ok.tool_name,
+        })
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn get_config(state: State<'_, AppState>) -> AppConfig {
     state.config.read().clone()
 }
 
 #[tauri::command]
-pub async fn save_config(app: AppHandle, mut config: AppConfig) -> Result<AppConfig, String> {
+pub async fn save_config(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    mut config: AppConfig,
+) -> Result<AppConfig, String> {
+    if !allowed_caller(window.label()) {
+        return Err(SETTINGS_ONLY.to_string());
+    }
     let (clean, previous_mode) = {
         let state = app.state::<AppState>();
         let mut live = state.config.write();
@@ -65,7 +111,12 @@ pub async fn save_config(app: AppHandle, mut config: AppConfig) -> Result<AppCon
 
         let clean = config.sanitized();
         let previous_mode = live.display_mode;
+        let was_on = live.labs.ai_help;
         *live = clean.clone();
+        // Turning AI help off drops the prepared prompt from memory.
+        if was_on && !clean.labs.ai_help {
+            state.prompt.lock().clear();
+        }
         (clean, previous_mode)
     };
     crate::log::line(&format!(
@@ -269,10 +320,410 @@ pub async fn job_trace(
     job_id: u64,
 ) -> Result<String, String> {
     let client = client_for_project(&app, &project_id)?;
-    client
+    let trace = client
         .job_trace(&project_id, pipeline_id, job_id)
         .await
-        .map_err(|e| fail("Job log could not be fetched", e))
+        .map_err(|e| fail("Job log could not be fetched", e))?;
+    // Up to 2 MiB of string work: off the async threads.
+    tauri::async_runtime::spawn_blocking(move || view_log(trace))
+        .await
+        .map_err(|e| fail("Job log could not be shown", e))
+}
+
+/// How much of a log the log view shows: its last lines.
+const TRACE_TAIL_LINES: usize = 200;
+
+/// The log as the log view shows it: cut to its end, then cleaned.
+pub(crate) fn view_log(trace: Trace) -> String {
+    let tail = crate::http_limit::last_lines(trace, TRACE_TAIL_LINES);
+    crate::prompt::clean::clean_log(&tail)
+}
+
+// ------------------------------------------------------------- AI prompt --
+
+/// The text the preview shows and Copy copies, with the numbers around it.
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptView {
+    prompt_id: u64,
+    text: String,
+    bytes: usize,
+    cap_bytes: usize,
+    masked: usize,
+    hidden_removed: usize,
+    trimmed_tail: bool,
+    dropped: Vec<&'static str>,
+    fits: bool,
+    /// The sections this text was built with.
+    sections: SectionsArg,
+    sections_available: SectionsArg,
+    /// Why a fetched section is not available.
+    section_notes: prompt::SectionNotes,
+    /// False on a platform without a hand-off: the button is not shown.
+    handoff_supported: bool,
+    /// What "Ask <tool>" would run; `None` while the saved command is not valid.
+    handoff: Option<HandoffInfo>,
+}
+
+/// What the preview shows before the user hands the prompt off.
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffInfo {
+    /// Names this preview; `ask_ai` sends it back.
+    launch_id: u64,
+    tool_name: String,
+    /// The program and arguments on one escaped line, `{prompt}` as typed.
+    command: String,
+    /// The user's folder; `None` for a new empty one.
+    workdir: Option<String>,
+}
+
+/// What `ask_ai` started.
+#[derive(serde::Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Asked {
+    tool_name: String,
+    bytes: usize,
+}
+
+/// The optional sections, as the frontend names them.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SectionsArg {
+    context: bool,
+    error_lines: bool,
+    log_tail: bool,
+    ci_definition: bool,
+    changed_files: bool,
+}
+
+impl From<SectionsArg> for prompt::Sections {
+    fn from(s: SectionsArg) -> Self {
+        prompt::Sections {
+            context: s.context,
+            error_lines: s.error_lines,
+            log_tail: s.log_tail,
+            ci_definition: s.ci_definition,
+            changed_files: s.changed_files,
+        }
+    }
+}
+
+impl From<prompt::Sections> for SectionsArg {
+    fn from(s: prompt::Sections) -> Self {
+        SectionsArg {
+            context: s.context,
+            error_lines: s.error_lines,
+            log_tail: s.log_tail,
+            ci_definition: s.ci_definition,
+            changed_files: s.changed_files,
+        }
+    }
+}
+
+fn require_ai_help(state: &AppState) -> Result<(), String> {
+    if state.config.read().labs.ai_help {
+        Ok(())
+    } else {
+        Err("AI help is off".to_string())
+    }
+}
+
+/// Maps the job in the snapshot onto the prompt input, with the raw `log`.
+fn prompt_input(
+    snapshot: &Snapshot,
+    project_id: &str,
+    pipeline_id: u64,
+    job_id: u64,
+    log: String,
+) -> Result<prompt::PromptInput, String> {
+    let project = snapshot
+        .projects
+        .iter()
+        .find(|p| p.project.id == project_id)
+        .ok_or_else(|| format!("Project isn't in the watched list: {project_id}"))?;
+    let pipeline = project
+        .pipeline
+        .as_ref()
+        .filter(|p| p.id == pipeline_id)
+        .ok_or("The pipeline is no longer the latest one")?;
+    let job = pipeline
+        .stages
+        .iter()
+        .flat_map(|s| &s.jobs)
+        .find(|j| j.id == job_id)
+        .ok_or("The job is no longer in the pipeline")?;
+    if job.status != "failed" {
+        return Err("Only a failed job has a failure prompt".to_string());
+    }
+    Ok(prompt::PromptInput {
+        provider: project.project.provider.label().to_string(),
+        project: pipeline.project_name.clone(),
+        pipeline_id: pipeline.id,
+        git_ref: pipeline.git_ref.clone(),
+        sha: pipeline.sha.clone(),
+        commit_title: pipeline.commit_title.clone(),
+        job_name: job.name.clone(),
+        stage: job.stage.clone(),
+        duration_s: job.duration,
+        log,
+        ci_definition: None,
+        changed_files: None,
+    })
+}
+
+/// Puts the fetched sections into `input`; the notes say why one has no data.
+fn fill_sections(input: &mut prompt::PromptInput, fetched: PromptSections) -> prompt::SectionNotes {
+    let mut notes = prompt::SectionNotes::default();
+    match fetched.ci_definition {
+        Ok(text) if !text.trim().is_empty() => input.ci_definition = Some(text),
+        Ok(_) => notes.ci_definition = Some("The CI file is empty".to_string()),
+        Err(why) => notes.ci_definition = Some(why),
+    }
+    match fetched.changed_files {
+        Ok(files) if !files.is_empty() => input.changed_files = Some(files),
+        Ok(_) => notes.changed_files = Some("The commit changed no files".to_string()),
+        Err(why) => notes.changed_files = Some(why),
+    }
+    notes
+}
+
+fn view_of(id: u64, prepared: &prompt::Prepared, sections: prompt::Sections) -> PromptView {
+    let r = prepared.build(&sections, prompt::platform_cap());
+    PromptView {
+        prompt_id: id,
+        text: r.text,
+        bytes: r.bytes,
+        cap_bytes: r.cap_bytes,
+        masked: r.masked,
+        hidden_removed: r.hidden_removed,
+        trimmed_tail: r.trimmed_tail,
+        dropped: r.dropped,
+        fits: r.fits,
+        sections: sections.into(),
+        sections_available: prepared.sections_available().into(),
+        section_notes: prepared.notes().clone(),
+        handoff_supported: handoff::offered(),
+        handoff: None,
+    }
+}
+
+/// Adds what "Ask <tool>" would run to `view`, and records the whole preview
+/// as number `request`, so `ask_ai` runs only what the user saw. Checking the
+/// command may wait for the login shell, hence the blocking task.
+async fn with_handoff(
+    app: &AppHandle,
+    mut view: PromptView,
+    request: u64,
+) -> Result<PromptView, String> {
+    if !view.handoff_supported {
+        return Ok(view);
+    }
+    let labs = app.state::<AppState>().config.read().labs.clone();
+    let argv = labs.ai_command;
+    let command = tauri::async_runtime::spawn_blocking(move || aicmd::validate(&argv))
+        .await
+        .map_err(|e| fail("The command could not be checked", e))?;
+    let Ok(command) = command else {
+        return Ok(view);
+    };
+    let workdir = labs.ai_workdir;
+    view.handoff = Some(HandoffInfo {
+        launch_id: request,
+        tool_name: command.tool_name.clone(),
+        command: handoff::display_command(&command),
+        workdir: match &workdir {
+            model::AiWorkdir::Temp => None,
+            model::AiWorkdir::Folder { path } => Some(format!("{path:?}")),
+        },
+    });
+    let shown = record_of(cfg!(windows), &mut view, command, workdir, request);
+    app.state::<AppState>()
+        .prompt
+        .lock()
+        .record(view.prompt_id, shown);
+    Ok(view)
+}
+
+/// What `ask_ai` will run for `view`. One decision sets both `view.fits`, which
+/// enables the preview's Ask button, and `Shown.fits`, which `ask_ai` checks.
+fn record_of(
+    windows: bool,
+    view: &mut PromptView,
+    command: aicmd::ValidCommand,
+    workdir: model::AiWorkdir,
+    request: u64,
+) -> Shown {
+    view.fits = handoff::ask_fits(windows, view.fits, &command, &view.text);
+    Shown {
+        view: request,
+        sections: view.sections.into(),
+        command,
+        workdir,
+        text: view.text.clone(),
+        fits: view.fits,
+    }
+}
+
+/// The sections a preview starts with: the defaults, minus what has no data.
+fn default_sections(prepared: &prompt::Prepared) -> prompt::Sections {
+    let (d, a) = (prompt::Sections::default(), prepared.sections_available());
+    prompt::Sections {
+        context: d.context,
+        error_lines: d.error_lines && a.error_lines,
+        log_tail: d.log_tail && a.log_tail,
+        ci_definition: d.ci_definition && a.ci_definition,
+        changed_files: d.changed_files && a.changed_files,
+    }
+}
+
+/// Stores the prompt as the latest and builds its first view.
+fn view_of_new(
+    state: &AppState,
+    prepared: prompt::Prepared,
+    sections: prompt::Sections,
+) -> PromptView {
+    let (id, prepared) = state.prompt.lock().store(prepared);
+    view_of(id, &prepared, sections)
+}
+
+/// Only this much of the raw log is read into a prompt: the end of it.
+const MAX_RAW_LOG_BYTES: usize = 2 * 1024 * 1024;
+
+/// The last `max` bytes of `text`, starting at a line boundary.
+fn last_lines(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut start = text.len() - max;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    // A cut inside a line drops that partial line; a cut exactly at a line
+    // start keeps it.
+    if text.as_bytes()[start - 1] == b'\n' {
+        return &text[start..];
+    }
+    match text[start..].find('\n') {
+        Some(i) => &text[start + i + 1..],
+        None => "",
+    }
+}
+
+/// The log as a prompt reads it: all that was kept, not only what the log view
+/// shows, so that an early error is found.
+pub(crate) fn prompt_log(trace: Trace) -> String {
+    trace.whole(|text| last_lines(text, MAX_RAW_LOG_BYTES))
+}
+
+/// Builds the failure prompt of one failed job. It fetches the raw provider
+/// log itself, once: the cleaned text the log modal shows must not be cleaned
+/// again, which would strip a program's own leading timestamps. The changed
+/// files and the CI definition are fetched alongside, only here.
+#[tauri::command]
+pub async fn prepare_failure_prompt(
+    app: AppHandle,
+    project_id: String,
+    pipeline_id: u64,
+    job_id: u64,
+) -> Result<PromptView, String> {
+    require_ai_help(&app.state::<AppState>())?;
+    // The snapshot check comes first: no request for a job that is gone.
+    let mut input = prompt_input(
+        &app.state::<AppState>().snapshot.read(),
+        &project_id,
+        pipeline_id,
+        job_id,
+        String::new(),
+    )?;
+    let client = client_for_project(&app, &project_id)?;
+    let (raw, fetched) = tokio::join!(
+        client.job_trace(&project_id, pipeline_id, job_id),
+        client.prompt_sections(&project_id, &input.sha, &input.job_name),
+    );
+    let raw = raw.map_err(|e| fail("Job log could not be fetched", e))?;
+    let notes = fill_sections(&mut input, fetched);
+    // Cleaning and redacting a large log is CPU work: off the async threads.
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        input.log = prompt_log(raw);
+        prompt::prepare(input)
+    })
+    .await
+    .map_err(|e| fail("Prompt could not be prepared", e))?
+    .with_notes(notes);
+    let state = app.state::<AppState>();
+    require_ai_help(&state)?;
+    let sections = default_sections(&prepared);
+    let view = view_of_new(&state, prepared, sections);
+    let request = state.prompt.lock().begin_view();
+    with_handoff(&app, view, request).await
+}
+
+/// Rebuilds the latest prepared prompt for other sections. No network.
+#[tauri::command]
+pub async fn build_failure_prompt(
+    app: AppHandle,
+    prompt_id: u64,
+    sections: SectionsArg,
+) -> Result<PromptView, String> {
+    let state = app.state::<AppState>();
+    require_ai_help(&state)?;
+    let (prepared, request) = {
+        let mut cache = state.prompt.lock();
+        let prepared = cache.get(prompt_id).ok_or(PROMPT_OUT_OF_DATE)?;
+        (prepared, cache.begin_view())
+    };
+    let view = view_of(prompt_id, &prepared, sections.into());
+    with_handoff(&app, view, request).await
+}
+
+const PROMPT_OUT_OF_DATE: &str = "The prompt is out of date; open it again";
+const TOO_LARGE: &str = "Too large for the command line; copy it instead.";
+const HANDOFF_CHANGED: &str = "The preview or the AI tool settings changed; check it and try again";
+
+/// Starts the user's AI tool with the prompt the preview shows. The frontend
+/// only names the preview (`launch_id`); the text, sections, command and folder
+/// are the ones recorded for it, and the saved settings must still agree.
+#[tauri::command]
+pub async fn ask_ai(
+    app: AppHandle,
+    prompt_id: u64,
+    sections: SectionsArg,
+    launch_id: u64,
+) -> Result<Asked, String> {
+    let state = app.state::<AppState>();
+    require_ai_help(&state)?;
+    let launch = handoff::launcher()?;
+    let labs = state.config.read().labs.clone();
+    let shown = {
+        let mut cache = state.prompt.lock();
+        cache.get(prompt_id).ok_or(PROMPT_OUT_OF_DATE)?;
+        cache
+            .take(prompt_id, launch_id, sections.into())
+            .ok_or(HANDOFF_CHANGED)?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let command = aicmd::validate(&labs.ai_command).map_err(|e| e.to_string())?;
+        if command != shown.command || labs.ai_workdir != shown.workdir {
+            return Err(HANDOFF_CHANGED.to_string());
+        }
+        let workdir = handoff::resolve_workdir(&shown.workdir)?;
+        if !shown.fits {
+            return Err(TOO_LARGE.to_string());
+        }
+        handoff::sweep_stale();
+        // The message already says what failed.
+        handoff::start(launch, &command, workdir, &shown.text).inspect_err(|e| {
+            crate::log::line(&format!("ai hand-off failed: {e}"));
+        })?;
+        crate::log::line("ai hand-off: window opened");
+        Ok(Asked {
+            tool_name: command.tool_name,
+            bytes: shown.text.len(),
+        })
+    })
+    .await
+    .map_err(|e| fail("The AI tool could not be opened", e))?
 }
 
 // ------------------------------------------------------------------ window --
@@ -283,12 +734,19 @@ pub fn set_notch_size(
     width: u32,
     height: u32,
     hover: Option<notch::HoverRect>,
-) -> Result<(), String> {
+    region: Option<notch::HoverRect>,
+    spring: Option<bool>,
+    expanded: Option<bool>,
+) -> Result<notch::NotchSpace, String> {
     let Some(window) = notch::window(&app) else {
-        return Ok(());
+        return Ok(notch::NotchSpace::default());
     };
     let placement = notch::Placement::of(&app.state::<AppState>().config.read());
-    notch::place(&window, width.max(1), height.max(1), placement, hover);
+    // `region` is the part of the window that is painted and clickable
+    // (Windows only); `place` applies it. The answer is the room the frontend
+    // lays the Windows panel out in (zeros on macOS and Linux).
+    notch::remember_region(region, spring.unwrap_or(false), expanded.unwrap_or(false));
+    let space = notch::place(&window, width.max(1), height.max(1), placement, hover);
 
     // Windows/Linux only: macOS already calls show() directly in setup().
     // First size report: the frontend being able to call this IPC is proof
@@ -309,7 +767,7 @@ pub fn set_notch_size(
             let _ = window.show();
         }
     }
-    Ok(())
+    Ok(space)
 }
 
 /// Moves the notch WITHOUT saving anything.
@@ -338,8 +796,10 @@ pub fn preview_notch_placement(
         &window,
         notch::Placement {
             top_offset: top_offset.clamp(0, model::TOP_OFFSET_MAX),
-            horizontal_offset: horizontal_offset
-                .clamp(-model::HORIZONTAL_OFFSET_LIMIT, model::HORIZONTAL_OFFSET_LIMIT),
+            horizontal_offset: horizontal_offset.clamp(
+                -model::HORIZONTAL_OFFSET_LIMIT,
+                model::HORIZONTAL_OFFSET_LIMIT,
+            ),
         },
     );
     Ok(())
@@ -443,4 +903,201 @@ pub fn log_path(app: AppHandle) -> String {
 #[tauri::command]
 pub fn quit_app(app: AppHandle) {
     app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aicmd::ValidCommand;
+
+    #[test]
+    fn the_log_view_shows_at_most_200_lines_under_the_marker_of_a_capped_log() {
+        let text: String = (1..=500).map(|i| format!("line {i}\n")).collect();
+        for cut in [false, true] {
+            let view = view_log(Trace::of(&text, cut));
+            let lines: Vec<&str> = view.lines().collect();
+            assert_eq!(lines.len(), 201, "{cut}");
+            assert_eq!((lines[1], lines[200]), ("line 301", "line 500"), "{cut}");
+            assert_eq!(lines[0].contains("earlier output omitted"), cut);
+        }
+    }
+
+    #[test]
+    fn only_the_settings_window_may_change_settings() {
+        assert!(allowed_caller("settings"));
+        for label in ["notch", "widget", "", "Settings", "settings2"] {
+            assert!(!allowed_caller(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_section_without_data_says_why() {
+        let mut input = prompt_input(&snapshot_with("failed"), "42", 7, 1, "boom".into()).unwrap();
+        let why = "Not available for GitHub".to_string();
+        let notes = fill_sections(
+            &mut input,
+            PromptSections {
+                ci_definition: Err(why.clone()),
+                changed_files: Ok(vec!["src/a.rs".into()]),
+            },
+        );
+        assert_eq!(notes.ci_definition, Some(why));
+        assert_eq!(notes.changed_files, None);
+        let prepared = prompt::prepare(input.clone()).with_notes(notes.clone());
+        let available = prepared.sections_available();
+        assert!(!available.ci_definition && available.changed_files);
+        let view = view_of(1, &prepared, default_sections(&prepared));
+        assert_eq!(view.section_notes, notes);
+        assert!(!view.text.contains("src/a.rs"), "changed files start off");
+
+        let empty = fill_sections(
+            &mut input,
+            PromptSections {
+                ci_definition: Ok("\n".into()),
+                changed_files: Ok(Vec::new()),
+            },
+        );
+        assert_eq!(empty.ci_definition.as_deref(), Some("The CI file is empty"));
+        assert_eq!(
+            empty.changed_files.as_deref(),
+            Some("The commit changed no files")
+        );
+    }
+
+    fn snapshot_with(status: &str) -> Snapshot {
+        use crate::model::{JobInfo, PipelineInfo, ProjectSnapshot, StageInfo, WatchedProject};
+        let job = |id: u64, name: &str, status: &str| JobInfo {
+            id,
+            name: name.into(),
+            stage: "test".into(),
+            status: status.into(),
+            allow_failure: false,
+            duration: Some(83.4),
+            web_url: String::new(),
+            finished_at: None,
+            downstream: None,
+        };
+        Snapshot {
+            projects: vec![ProjectSnapshot {
+                project: WatchedProject {
+                    id: "42".into(),
+                    provider: ProviderKind::Github,
+                    git_ref: None,
+                    label: None,
+                },
+                pipeline: Some(PipelineInfo {
+                    project_id: "42".into(),
+                    project_name: "group/app".into(),
+                    project_url: String::new(),
+                    id: 7,
+                    git_ref: "main".into(),
+                    sha: "0123456789abcdef".into(),
+                    status: "failed".into(),
+                    source: None,
+                    web_url: String::new(),
+                    created_at: None,
+                    duration: None,
+                    triggered_by: None,
+                    commit_title: Some("Fix it".into()),
+                    stages: vec![StageInfo {
+                        name: "test".into(),
+                        status: "failed".into(),
+                        jobs: vec![job(1, "unit", status), job(2, "lint", "success")],
+                    }],
+                }),
+                merge_requests: vec![],
+                error: None,
+            }],
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn labs_off_refuses_prompts() {
+        let state = AppState::new(AppConfig::default(), Default::default());
+        assert_eq!(require_ai_help(&state), Err("AI help is off".to_string()));
+        state.config.write().labs.ai_help = true;
+        assert!(require_ai_help(&state).is_ok());
+    }
+
+    #[test]
+    fn a_huge_log_is_cut_at_a_line_boundary() {
+        assert_eq!(last_lines("a\nb\n", 100), "a\nb\n");
+        // Cut inside "bbb": the partial line goes.
+        assert_eq!(last_lines("aaa\nbbb\nccc\n", 6), "ccc\n");
+        // Cut exactly at a line start: that line stays.
+        assert_eq!(last_lines("aaa\nbbb\nccc\n", 8), "bbb\nccc\n");
+        assert_eq!(last_lines("aaa\nbbb\nccc\n", 7), "ccc\n");
+        assert_eq!(last_lines("no newline at all", 4), "");
+        assert_eq!(last_lines("éééé\nx\n", 3), "x\n");
+    }
+
+    #[test]
+    fn the_snapshot_maps_onto_the_prompt_input() {
+        let i = prompt_input(&snapshot_with("failed"), "42", 7, 1, "raw log".into()).unwrap();
+        assert_eq!(i.provider, "GitHub");
+        assert_eq!(i.project, "group/app");
+        assert_eq!((i.pipeline_id, i.git_ref.as_str()), (7, "main"));
+        assert_eq!(i.commit_title.as_deref(), Some("Fix it"));
+        assert_eq!((i.job_name.as_str(), i.stage.as_str()), ("unit", "test"));
+        assert_eq!(i.duration_s, Some(83.4));
+        assert_eq!(i.log, "raw log");
+        assert!(i.ci_definition.is_none() && i.changed_files.is_none());
+    }
+
+    #[test]
+    fn a_prompt_input_needs_the_current_failed_job() {
+        let snap = snapshot_with("failed");
+        assert!(prompt_input(&snap, "other", 7, 1, String::new()).is_err());
+        assert!(prompt_input(&snap, "42", 8, 1, String::new()).is_err());
+        assert!(prompt_input(&snap, "42", 7, 9, String::new()).is_err());
+        assert!(prompt_input(&snap, "42", 7, 2, String::new()).is_err());
+        assert!(prompt_input(&snapshot_with("running"), "42", 7, 1, String::new()).is_err());
+    }
+
+    #[test]
+    fn the_first_view_leaves_out_sections_without_data() {
+        let input = prompt_input(&snapshot_with("failed"), "42", 7, 1, "ERROR boom\n".into());
+        let prepared = prompt::prepare(input.unwrap());
+        let s = default_sections(&prepared);
+        assert!(s.context && s.error_lines && s.log_tail);
+        assert!(!s.ci_definition && !s.changed_files);
+        let view = view_of(3, &prepared, s);
+        assert_eq!(view.prompt_id, 3);
+        assert!(view.text.contains("ERROR boom") && view.fits);
+        assert!(!view.sections_available.ci_definition);
+        assert_eq!(view.handoff_supported, handoff::offered());
+        assert!(view.handoff.is_none());
+    }
+
+    #[test]
+    fn the_preview_and_ask_agree_on_what_fits() {
+        let input = prompt_input(&snapshot_with("failed"), "42", 7, 1, "ERROR boom\n".into());
+        let prepared = prompt::prepare(input.unwrap());
+        let command = ValidCommand {
+            program: "tool".into(),
+            args: vec!["{prompt}".to_string()],
+            tool_name: "tool".to_string(),
+        };
+        // Within the Windows byte cap, but twice as long once escaped.
+        let quotes = "\"".repeat(17_000);
+        assert!(quotes.len() <= prompt::CAP_WINDOWS);
+        for (windows, text, expected) in [
+            (true, quotes.as_str(), false),
+            (false, quotes.as_str(), true),
+            (true, "short", true),
+            (false, "short", true),
+        ] {
+            let mut view = view_of(3, &prepared, default_sections(&prepared));
+            view.text = text.to_string();
+            let shown = record_of(windows, &mut view, command.clone(), Default::default(), 9);
+            // `ask_ai` refuses on `Shown.fits`; the button follows `view.fits`.
+            assert_eq!((view.fits, shown.fits), (expected, expected), "{windows}");
+        }
+        // A prompt over the byte cap stays refused.
+        let mut view = view_of(3, &prepared, default_sections(&prepared));
+        view.fits = false;
+        let shown = record_of(false, &mut view, command, Default::default(), 9);
+        assert!(!view.fits && !shown.fits);
+    }
 }

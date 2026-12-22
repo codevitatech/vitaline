@@ -64,7 +64,9 @@ export function WidgetRow({
   onError,
 }: Props) {
   const [stageFilter, setStageFilter] = useState<string | null>(null);
-  const [trace, setTrace] = useState<JobInfo | null>(null);
+  // The pipeline id stays with the open log: a newer pipeline must not send
+  // the open log's job to another pipeline.
+  const [trace, setTrace] = useState<{ job: JobInfo; pipelineId: number } | null>(null);
   const [showMrs, setShowMrs] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -243,7 +245,7 @@ export function WidgetRow({
                       job={job}
                       onAction={onAction}
                       onError={onError}
-                      onShowTrace={setTrace}
+                      onShowTrace={(job) => setTrace({ job, pipelineId: pipeline.id })}
                     />
                   ))
                 )}
@@ -251,9 +253,11 @@ export function WidgetRow({
 
               {trace && (
                 <TraceModal
+                  // Another job starts afresh: no preview left from the last one.
+                  key={`${trace.pipelineId}:${trace.job.id}`}
                   projectId={project.id}
-                  pipelineId={pipeline.id}
-                  job={trace}
+                  pipelineId={trace.pipelineId}
+                  job={trace.job}
                   onClose={() => setTrace(null)}
                 />
               )}

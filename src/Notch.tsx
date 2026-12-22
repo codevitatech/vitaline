@@ -15,6 +15,7 @@ import { useSnapshot } from "./hooks/useSnapshot";
 import {
   getConfig,
   notchMetrics,
+  onNotchSpace,
   onConfig,
   onHover,
   onTicker,
@@ -26,6 +27,7 @@ import {
   setNotchVisible,
 } from "./lib/api";
 import { statusTone, timeAgo } from "./lib/status";
+import type { NotchSpace } from "./lib/api";
 import type { AppConfig, NotchMetrics, Snapshot, TickerItem } from "./types";
 
 /**
@@ -89,6 +91,20 @@ const FLASH_MS = 1300;
 /** Height of the announcement ticker that opens under the notch, and the panel width. */
 const TICKER_HEIGHT = 26;
 const TICKER_WIDTH = 420;
+/**
+ * Windows only: the panel's width springs like its height, and hover comes
+ * from Rust (`notch::watch_display`). macOS and Linux render exactly as before.
+ */
+const IS_WINDOWS =
+  typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+/** Only Windows listens: elsewhere Rust never emits it. */
+const subscribeSpace = (fn: (space: NotchSpace) => void) =>
+  IS_WINDOWS ? onNotchSpace(fn) : Promise.resolve(() => {});
+/**
+ * How long a spring is assumed to run after the panel's shape changes: the
+ * open spring (720 ms) plus a margin. The close is covered by `CLOSE_ANIM_MS`.
+ */
+const SPRING_MS = 800;
 /** Max number of ticker announcements held in the queue. */
 const TICKER_QUEUE_MAX = 8;
 
@@ -125,6 +141,51 @@ function useLaggingShrink(value: number, delay: number): number {
   }, [value, held, delay]);
 
   return held;
+}
+
+/**
+ * The horizontal extent of the panel, held at its widest until the closing
+ * animation is over: grows at once, shrinks after `delay`.
+ */
+function useLaggingSpan(left: number, right: number, delay: number) {
+  const [held, setHeld] = useState({ left, right });
+
+  if (left < held.left || right > held.right) {
+    setHeld({
+      left: Math.min(left, held.left),
+      right: Math.max(right, held.right),
+    });
+  }
+
+  useEffect(() => {
+    if (held.left === left && held.right === right) return;
+    const timer = window.setTimeout(() => setHeld({ left, right }), delay);
+    return () => window.clearTimeout(timer);
+  }, [left, right, held.left, held.right, delay]);
+
+  return held;
+}
+
+/**
+ * True from the moment `shape` changes until `ms` later: a spring is running.
+ * Set during render, so the first frame of the change already reports it.
+ */
+function useSpringing(shape: string, ms: number): boolean {
+  const [seen, setSeen] = useState(shape);
+  const [springing, setSpringing] = useState(false);
+
+  if (seen !== shape) {
+    setSeen(shape);
+    setSpringing(true);
+  }
+
+  useEffect(() => {
+    if (!springing) return;
+    const timer = window.setTimeout(() => setSpringing(false), ms);
+    return () => window.clearTimeout(timer);
+  }, [shape, springing, ms]);
+
+  return springing;
 }
 
 interface Tally {
@@ -191,6 +252,13 @@ export function Notch() {
    * because it comes over IPC; the fallback covers the first frame or two.
    */
   const [barWidth, setBarWidth] = useState(FALLBACK_COLLAPSED_WIDTH);
+  /**
+   * Windows: the room Rust placed the window in (work area and the bar's
+   * centre, window-relative). The panel lays itself out in it, so it grows
+   * from its centre, or away from the edge it is clamped to, with no round
+   * trip to Rust per animation.
+   */
+  const [space, setSpace] = useState<NotchSpace | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   /**
    * The body's NATURAL height. We can't measure the panel's own height since
@@ -275,19 +343,38 @@ export function Notch() {
     ? EXPANDED_WIDTH
     : Math.max(EXPANDED_WIDTH, barWidth);
 
-  const targetWindowWidth = notched
-    ? notchWidth + (Math.max(leftEar, rightEar) + SPRING_SLACK) * 2
-    : expanded
-      ? openWidth
-      : showTicker
-        ? // The ear system is disabled on the notch-less path (leftEar/rightEar
-          // are always 0), so the ticker would otherwise be squeezed down to
-          // the bar's own width and clip. It gets the same TICKER_WIDTH the Mac
-          // path uses, without touching its own calc (tickerEar) -- but never
-          // less than the bar already is, or a bar set wider than the ticker
-          // would SHRINK to deliver an announcement.
-          Math.max(TICKER_WIDTH, barWidth)
-        : barWidth;
+  /**
+   * Windows: the panel's VISUAL width. CSS springs the panel's width toward
+   * it, like its height, while the window (this plus the slack on each side)
+   * grows at once and shrinks after the animation.
+   */
+  const winPanelWidth = expanded
+    ? openWidth
+    : showTicker
+      ? Math.max(TICKER_WIDTH, barWidth)
+      : barWidth;
+
+  const targetWindowWidth = IS_WINDOWS
+    ? // FIXED: the window is as wide as the OPEN panel plus the slack and its x
+      // never changes. The webview paints a stale frame for a few ms after a
+      // native resize, which with a changing width or x showed a sliver of the
+      // collapsed bar at the window's end. Only the height changes (the
+      // top-left stays put, so a stale frame there is harmless). Rust clips
+      // the window to the visible panel (`region` below).
+      openWidth + SPRING_SLACK * 2
+    : notched
+      ? notchWidth + (Math.max(leftEar, rightEar) + SPRING_SLACK) * 2
+      : expanded
+        ? openWidth
+        : showTicker
+          ? // The ear system is disabled on the notch-less path (leftEar/rightEar
+            // are always 0), so the ticker would otherwise be squeezed down to
+            // the bar's own width and clip. It gets the same TICKER_WIDTH the Mac
+            // path uses, without touching its own calc (tickerEar) -- but never
+            // less than the bar already is, or a bar set wider than the ticker
+            // would SHRINK to deliver an announcement.
+            Math.max(TICKER_WIDTH, barWidth)
+          : barWidth;
 
   useEffect(() => {
     const el = groupRef.current;
@@ -333,14 +420,75 @@ export function Notch() {
    * of the window, shifted left by `notchWidth / 2 + leftEar` (styles.css,
    * `.panel--notched`). Notch-less: the panel is `width: 100%` at `left: 0`.
    */
-  const panelWidth = notched ? leftEar + notchWidth + rightEar : windowWidth;
-  const panelLeft = notched ? windowWidth / 2 - (notchWidth / 2 + leftEar) : 0;
+  // Windows: the panel's left in the window for a width `w`: centred on the
+  // bar's wanted centre, clamped into the work area (the same rule Rust uses
+  // to place the window for the open panel).
+  const room = space ?? {
+    areaLeft: 0,
+    areaRight: windowWidth,
+    center: windowWidth / 2,
+  };
+  const leftFor = (w: number) =>
+    Math.min(
+      Math.max(room.center - w / 2, room.areaLeft),
+      Math.max(room.areaLeft, room.areaRight - w),
+    );
+  const winPanelLeft = leftFor(winPanelWidth);
+  const openLeft = leftFor(openWidth);
+  // Where the panel sat before it opened, for the body's starting offset.
+  const restLeft = useRef(winPanelLeft);
+  if (!expanded) restLeft.current = winPanelLeft;
+  // The painted and clickable part of the window: the panel's extent now and
+  // before. It stays at the larger of the two until the closing animation is
+  // over, like the window's height. Rust adds the slack around it only while
+  // `spring` is true, and clamps it to the work area; at rest it is exactly
+  // the visible panel, so nothing around the bar takes clicks.
+  const heldSpan = useLaggingSpan(
+    winPanelLeft,
+    winPanelLeft + winPanelWidth,
+    CLOSE_ANIM_MS,
+  );
+  const spring = useSpringing(
+    `${winPanelLeft}|${winPanelWidth}|${panelHeight}`,
+    SPRING_MS,
+  );
+  const panelWidth = IS_WINDOWS
+    ? winPanelWidth
+    : notched
+      ? leftEar + notchWidth + rightEar
+      : windowWidth;
+  const panelLeft = IS_WINDOWS
+    ? winPanelLeft
+    : notched
+      ? windowWidth / 2 - (notchWidth / 2 + leftEar)
+      : 0;
 
-  useNotchAutosize(windowWidth, windowHeight, {
-    left: panelLeft,
-    width: panelWidth,
-    height: panelHeight,
-  });
+  useNotchAutosize(
+    windowWidth,
+    windowHeight,
+    {
+      left: panelLeft,
+      width: panelWidth,
+      height: panelHeight,
+    },
+    IS_WINDOWS
+      ? {
+          region: {
+            left: heldSpan.left,
+            width: heldSpan.right - heldSpan.left,
+            // The window's height is the (held) panel plus the slack.
+            height: windowHeight - SPRING_SLACK,
+          },
+          spring,
+          // An open panel has a shadow that the region has to keep.
+          expanded,
+          onSpace: setSpace,
+        }
+      : undefined,
+  );
+
+  // Rust moved the window without a size report (a slider, a display change).
+  useTauriEvent(subscribeSpace, setSpace);
 
   // Re-read the notch dimensions when the screen changes too (an external monitor got plugged in).
   useEffect(() => {
@@ -477,7 +625,9 @@ export function Notch() {
       ref={panelRef}
       className={`panel ${expanded ? "panel--open" : "panel--pill"} ${
         showTicker ? "panel--ticker" : ""
-      } ${notched ? "panel--notched" : ""}`}
+      } ${notched ? "panel--notched" : ""} ${
+        IS_WINDOWS ? "panel--win" : ""
+      }`}
       style={
         {
           // The panel aligns itself to the notch in CSS (styles.css); here
@@ -499,6 +649,13 @@ export function Notch() {
           }),
           "--panel-h": `${panelHeight}px`,
           "--open-w": `${openWidth}px`,
+          "--win-w": `${winPanelWidth}px`,
+          "--win-left": `${winPanelLeft}px`,
+          // The body keeps its screen position while the panel's left and
+          // width spring: offset by how far the panel's left is from the
+          // open panel's left, on the same curve (see `.panel--win .body`).
+          "--body-x": `${openLeft - winPanelLeft}px`,
+          "--body-from": `${openLeft - restLeft.current}px`,
           "--ticker-h": `${TICKER_HEIGHT}px`,
         } as CSSProperties
       }

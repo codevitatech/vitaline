@@ -1,30 +1,33 @@
 //! Menu bar / system tray icon.
 //!
-//! The icon isn't loaded from a file; it's drawn at runtime based on the
-//! status color. That way there's no need to ship a separate PNG per status,
-//! and the color looks the same on both platforms.
+//! The icon is the Vitaline V, drawn at runtime by `mark.rs` in the bar's own
+//! colour, with a red badge while the overall status is failed. Passing,
+//! running and waiting show no colour.
 
 use std::sync::OnceLock;
 
+use parking_lot::Mutex;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
+use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::model::{tone_of, DisplayMode, Snapshot, Tone};
 use crate::state::AppState;
-use crate::{notch, widget};
+use crate::{mark, notch, widget};
 
 pub const TRAY_ID: &str = "vitaline";
 pub const TOGGLE_EVENT: &str = "notch://toggle";
-
-const ICON_SIZE: usize = 32;
 
 /// The "Widget mode" item, kept so its checkmark can follow a mode change that
 /// happened somewhere else (the settings window, either surface's own button).
 /// muda flips the mark itself when the item is CLICKED; every other path has to
 /// come back through `sync_mode`.
 static MODE_ITEM: OnceLock<CheckMenuItem<tauri::Wry>> = OnceLock::new();
+
+/// The (colour, failed) pair of the icon on show, so that a poll which changes
+/// neither does not redraw and set it again.
+static SHOWN: Mutex<Option<([u8; 3], bool)>> = Mutex::new(None);
 
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let on_widget = app.state::<AppState>().config.read().display_mode == DisplayMode::Widget;
@@ -44,8 +47,13 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     )?;
     let _ = MODE_ITEM.set(mode);
 
+    // The item starts with its image: without one, Linux points at a file that
+    // is not written yet and Windows adds an empty slot.
+    let colour = mark_colour(None, false);
+
     TrayIconBuilder::with_id(TRAY_ID)
-        .icon(dot_icon(Tone::Idle))
+        .icon(mark_image(colour, false))
+        .icon_as_template(true)
         .tooltip("Vitaline")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -67,6 +75,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .build(app)?;
+    *SHOWN.lock() = Some((colour, false));
 
     Ok(())
 }
@@ -150,8 +159,7 @@ pub fn update(app: &AppHandle, snapshot: &Snapshot) {
         return;
     };
 
-    let tone = tone_of(&snapshot.overall);
-    let _ = tray.set_icon(Some(dot_icon(tone)));
+    set_mark(&tray, tone_of(&snapshot.overall) == Tone::Bad);
     let _ = tray.set_tooltip(Some(tooltip(snapshot)));
 
     // On macOS we can write a short summary next to the icon; on other
@@ -211,51 +219,111 @@ fn tooltip(snapshot: &Snapshot) -> String {
     lines.join("\n")
 }
 
-fn rgb(tone: Tone) -> [u8; 3] {
-    match tone {
-        Tone::Ok => [63, 185, 80],
-        Tone::Bad => [248, 81, 73],
-        Tone::Busy => [88, 166, 255],
-        Tone::Warn => [210, 153, 34],
-        Tone::Idle => [125, 133, 144],
+/// The V's colour on the current bar. The bar's theme is read here, on every
+/// refresh, so a theme change is picked up without a timer of its own. `tray`
+/// is only needed for a failed icon on macOS.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn mark_colour(tray: Option<&TrayIcon>, failed: bool) -> [u8; 3] {
+    // A macOS template image is painted by the system (black on a light menu
+    // bar, white on a dark one) but has no colours, so the badged icon cannot
+    // be one and takes the bar's colour itself.
+    #[cfg(target_os = "macos")]
+    let (platform, dark_bar) = (
+        mark::Platform::MacOs,
+        failed && tray.is_some_and(menu_bar_is_dark),
+    );
+    #[cfg(windows)]
+    let (platform, dark_bar) = (
+        mark::Platform::Windows,
+        mark::taskbar_is_dark(system_uses_light_theme()),
+    );
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let (platform, dark_bar) = (mark::Platform::Linux, true);
+
+    mark::v_colour(platform, dark_bar)
+}
+
+fn mark_image(colour: [u8; 3], failed: bool) -> Image<'static> {
+    let size = mark::ICON_SIZE;
+    let buffer = mark::render(size, mark::ICON_MARGIN, colour, failed);
+    Image::new_owned(buffer, size as u32, size as u32)
+}
+
+/// Redraws the icon if the bar's colour or the failed state has changed.
+fn set_mark(tray: &TrayIcon, failed: bool) {
+    let colour = mark_colour(Some(tray), failed);
+    // Held across the set, so two refreshes finishing together cannot leave
+    // `SHOWN` disagreeing with the icon. The tray calls hop to the main thread,
+    // which is safe because only the async refresh comes here.
+    let mut shown = SHOWN.lock();
+    if *shown == Some((colour, failed)) {
+        return;
+    }
+    // Image and template flag together: set one after the other, macOS draws
+    // the icon twice and it flickers. Elsewhere the flag does nothing.
+    match tray.set_icon_with_as_template(Some(mark_image(colour, failed)), !failed) {
+        Ok(()) => *shown = Some((colour, failed)),
+        Err(err) => crate::log::line(&format!("tray: icon could not be set: {err}")),
     }
 }
 
-/// Produces a filled circle in the given color, with softened edges, plus a
-/// thin "ping" ring around it echoing the app icon's orbit-comet head glyph.
-/// The ring is the same status color at much lower opacity, so it never
-/// competes with the dot for the color read -- the tray icon's entire job
-/// is that color, at a glance.
-fn dot_icon(tone: Tone) -> Image<'static> {
-    let [r, g, b] = rgb(tone);
-    let size = ICON_SIZE;
-    let center = (size as f32 - 1.0) / 2.0;
-    let radius = size as f32 * 0.40;
-    let ring_radius = size as f32 * 0.46;
-    let ring_half_width = size as f32 * 0.045;
+/// Whether the menu bar draws its contents light-on-dark. Asked of the status
+/// item's button, because the menu bar's tint follows the wallpaper and can
+/// differ from the app's theme. `false` if there is no status item to ask.
+#[cfg(target_os = "macos")]
+fn menu_bar_is_dark(tray: &TrayIcon) -> bool {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
 
-    let mut buffer = vec![0u8; size * size * 4];
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let distance = (dx * dx + dy * dy).sqrt();
-
-            // Simple edge smoothing with a 1px transition band.
-            let dot_alpha = ((radius - distance).clamp(0.0, 1.0) * 255.0).round() as u8;
-            let ring_dist = (distance - ring_radius).abs() - ring_half_width;
-            let ring_alpha = ((0.5 - ring_dist).clamp(0.0, 1.0) * 110.0).round() as u8;
-            let alpha = dot_alpha.max(ring_alpha);
-
-            let i = (y * size + x) * 4;
-            buffer[i] = r;
-            buffer[i + 1] = g;
-            buffer[i + 2] = b;
-            buffer[i + 3] = alpha;
+    tray.with_inner_tray_icon(|inner| {
+        let item = inner.ns_status_item()?;
+        // SAFETY: documented AppKit getters, run on the main thread by
+        // `with_inner_tray_icon`. The name is read before its NSString drops.
+        unsafe {
+            let button: Option<Retained<AnyObject>> = msg_send![&*item, button];
+            let appearance: Option<Retained<AnyObject>> = msg_send![&*button?, effectiveAppearance];
+            let name: Option<Retained<AnyObject>> = msg_send![&*appearance?, name];
+            let name = name?;
+            let utf8: *const std::ffi::c_char = msg_send![&*name, UTF8String];
+            if utf8.is_null() {
+                return None;
+            }
+            // NSAppearanceNameDarkAqua, NSAppearanceNameVibrantDark, and their
+            // high-contrast variants.
+            let name = std::ffi::CStr::from_ptr(utf8).to_string_lossy();
+            Some(name.contains("Dark"))
         }
-    }
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
 
-    Image::new_owned(buffer, size as u32, size as u32)
+/// The taskbar's theme switch, or `None` when the value is not there.
+#[cfg(windows)]
+fn system_uses_light_theme() -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = wide("SystemUsesLightTheme");
+    let mut value = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: both strings are NUL-terminated and outlive the call, and `value`
+    // and `size` describe the same four writable bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut value as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    (status == 0).then_some(value)
 }
 
 /// Writes a temporary tooltip to the tray while the app is starting.

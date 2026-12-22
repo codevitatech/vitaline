@@ -10,12 +10,17 @@ use reqwest::{Client, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
+use crate::http_limit::{read_error_body, read_json_body, read_trace, Trace};
+use crate::http_policy::{blocked_redirect, log_client, refused_hop};
+use crate::providers::ChangedFiles;
+
 use crate::model::{aggregate, JobInfo, MergeRequestInfo, PipelineInfo, StageInfo};
 
 const USER_AGENT: &str = concat!("vitaline/", env!("CARGO_PKG_VERSION"));
 const API_VERSION: &str = "2022-11-28";
-const TRACE_TAIL_LINES: usize = 200;
 const PR_PER_PAGE: u32 = 20;
+/// The files of one page of a commit answer; further ones are not asked for.
+const FILES_PER_PAGE: usize = 300;
 
 pub struct Github {
     http: Client,
@@ -118,6 +123,34 @@ struct ApiPr {
     draft: bool,
 }
 
+#[derive(Deserialize)]
+struct ApiCommit {
+    files: Vec<ApiFile>,
+}
+
+#[derive(Deserialize)]
+struct ApiFile {
+    filename: String,
+    #[serde(default)]
+    status: String,
+}
+
+/// Maps a commit answer. A full page means there may be further files.
+fn changed_paths(commit: ApiCommit) -> ChangedFiles {
+    ChangedFiles {
+        more: commit.files.len() >= FILES_PER_PAGE,
+        paths: commit
+            .files
+            .into_iter()
+            .map(|f| match f.status.as_str() {
+                "removed" => format!("D {}", f.filename),
+                "renamed" => format!("R {}", f.filename),
+                _ => f.filename,
+            })
+            .collect(),
+    }
+}
+
 /// Converts GitHub's (status, conclusion) pair into our canonical status.
 pub fn normalize(status: Option<&str>, conclusion: Option<&str>) -> String {
     let result = match status.unwrap_or("") {
@@ -156,24 +189,30 @@ impl Github {
         format!("{}{}", self.base, path)
     }
 
+    /// `bearer_auth` marks the header sensitive, so it is never printed.
+    fn authorize(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        req.bearer_auth(&self.token)
+    }
+
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Response> {
-        let resp = req
-            .header(
-                reqwest::header::AUTHORIZATION,
-                format!("Bearer {}", self.token),
-            )
+        let resp = self
+            .authorize(req)
             .header(reqwest::header::ACCEPT, "application/vnd.github+json")
             .header("X-GitHub-Api-Version", API_VERSION)
             .header(reqwest::header::USER_AGENT, USER_AGENT)
             .send()
             .await
-            .map_err(|e| anyhow!("Could not reach {}: {}", self.base, e))?;
+            .map_err(|e| match refused_hop(&e) {
+                Some(message) => anyhow!("GitHub: {message}"),
+                // Without the URL: a job log is redirected to a signed one.
+                None => anyhow!("Could not reach {}: {}", self.base, e.without_url()),
+            })?;
         check(resp).await
     }
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let resp = self.send(self.http.get(self.url(path))).await?;
-        let body = resp.text().await?;
+        let body = read_json_body(resp).await?;
         serde_json::from_str(&body)
             .map_err(|e| anyhow!("Could not parse GitHub's response ({}): {}", path, e))
     }
@@ -326,17 +365,26 @@ impl Github {
             .await
     }
 
+    /// The paths the commit changed (against its first parent).
+    pub async fn changed_files(&self, repo: &str, sha: &str) -> Result<ChangedFiles> {
+        let repo_path = validate_repo(repo)?;
+        let commit = self
+            .get_json(&format!("/repos/{repo_path}/commits/{sha}"))
+            .await?;
+        Ok(changed_paths(commit))
+    }
+
     /// Job log comes back as plain text (reqwest follows the 302 redirect itself).
-    pub async fn job_trace(&self, repo: &str, job_id: u64) -> Result<String> {
+    /// `log_client` lets that redirect lead to the host that stores the logs.
+    pub async fn job_trace(&self, repo: &str, job_id: u64) -> Result<Trace> {
         let repo_path = validate_repo(repo)?;
         let resp = self
             .send(
-                self.http
+                log_client()
                     .get(self.url(&format!("/repos/{repo_path}/actions/jobs/{job_id}/logs"))),
             )
             .await?;
-        let text = resp.text().await?;
-        Ok(crate::gitlab::tail(&text, TRACE_TAIL_LINES))
+        read_trace(resp).await
     }
 }
 
@@ -357,7 +405,10 @@ async fn check(resp: Response) -> Result<Response> {
     if status.is_success() {
         return Ok(resp);
     }
-    let body = resp.text().await.unwrap_or_default();
+    if let Some(message) = blocked_redirect(&resp) {
+        return Err(anyhow!("GitHub {}: {}", status.as_u16(), message));
+    }
+    let body = read_error_body(resp).await;
     let detail = serde_json::from_str::<serde_json::Value>(&body)
         .ok()
         .and_then(|v| {
@@ -397,11 +448,45 @@ mod tests {
     }
 
     #[test]
+    fn the_token_header_is_marked_sensitive() {
+        let github = Github::new(
+            Client::new(),
+            "https://api.github.com".into(),
+            "t0ken".into(),
+        );
+        let request = github
+            .authorize(github.http.get(github.url("/user")))
+            .build()
+            .unwrap();
+        let auth = &request.headers()[reqwest::header::AUTHORIZATION];
+        assert_eq!(auth, "Bearer t0ken");
+        assert!(auth.is_sensitive());
+    }
+
+    #[test]
     fn repo_id_is_validated() {
         assert!(validate_repo("owner/repo").is_ok());
         assert!(validate_repo("owner-only").is_err());
         assert!(validate_repo("a/b/c").is_err());
         assert!(validate_repo("/repo").is_err());
+    }
+
+    #[test]
+    fn a_commit_maps_to_its_paths() {
+        // The shape of `repos/:owner/:repo/commits/:sha`, anonymised and cut.
+        let body = r#"{"sha":"0000000","stats":{"total":6},"files":[
+          {"sha":"1111111","filename":".github/workflows/ci.yml","status":"modified",
+           "additions":2,"deletions":2,"changes":4,"patch":"@@"},
+          {"filename":"src/new.rs","status":"renamed","previous_filename":"src/old.rs"},
+          {"filename":"gone.txt","status":"removed"}]}"#;
+        let files = changed_paths(serde_json::from_str(body).unwrap());
+        assert_eq!(
+            files.paths,
+            [".github/workflows/ci.yml", "R src/new.rs", "D gone.txt"]
+        );
+        assert!(!files.more);
+        // An answer without the list is an error, not "no changes".
+        assert!(serde_json::from_str::<ApiCommit>(r#"{"sha":"0000000"}"#).is_err());
     }
 
     #[test]

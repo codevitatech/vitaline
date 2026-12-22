@@ -1,0 +1,984 @@
+# Labelled lines for the prompt redaction rules. Every value is
+# fake: real CI log lines were rewritten with made-up hosts, names, ids and
+# hashes; the secrets were made up with the shape of real ones.
+#
+# A sample is a block that starts with "=== <name>":
+#   source: gitlab-k8s | gitlab-docker | github | constructed
+#   in: <log line>      one per line, joined with a newline
+#   keep: <substring>   must still be in the redacted text
+#   mask: <substring>   must not be in the redacted text
+#   known: <reason>     over-masking that is accepted for now
+# "<+>" is removed when the file is read, so secret scanners skip the fakes.
+# Run: cargo test redaction_eval_set -- --nocapture
+
+=== k8s executor image with tag and digest
+source: gitlab-k8s
+in: Using Kubernetes executor with image registry.gitlab.com/acme/platform/go-ci:1.27.4-2@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4 ...
+keep: registry.gitlab.com/acme/platform/go-ci:1.27.4-2@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+
+=== pull policy for an image with digest
+source: gitlab-k8s
+in: Using effective pull policy of [always] for container registry.gitlab.com/acme/platform/go-ci:1.27.4-2@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+keep: registry.gitlab.com/acme/platform/go-ci:1.27.4-2@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+
+=== docker executor image with digest
+source: gitlab-docker
+in: Using Docker executor with image registry.gitlab.com/acme/platform/go-ci:1.27.4-2@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4 ...
+keep: registry.gitlab.com/acme/platform/go-ci:1.27.4-2@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+
+=== pulling an image by digest
+source: gitlab-docker
+in: Pulling docker image registry.gitlab.com/acme/platform/go-ci:1.27.4-2@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4 ...
+keep: registry.gitlab.com/acme/platform/go-ci:1.27.4-2@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+
+=== using image id and repo digest
+source: gitlab-docker
+in: Using docker image sha256:f6ed5d7e9e7710dd8e40ebb27c63439e24652eafccc2a7ab2a3c9ce42c7149f6 for registry.gitlab.com/acme/platform/go-ci:1.27.4-2@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4 with digest registry.gitlab.com/acme/platform/go-ci@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4 ...
+keep: sha256:f6ed5d7e9e7710dd8e40ebb27c63439e24652eafccc2a7ab2a3c9ce42c7149f6
+keep: registry.gitlab.com/acme/platform/go-ci:1.27.4-2@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+keep: go-ci@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+
+=== official image digest
+source: gitlab-docker
+in: Using docker image sha256:f6ed5d7e9e7710dd8e40ebb27c63439e24652eafccc2a7ab2a3c9ce42c7149f6 for rust:1.99.1-bookworm with digest rust@sha256:04f0e0723d118faacb61b60a33b22658ecf57bc86c18f7ba98b4da1a7ac5a5bf ...
+keep: sha256:f6ed5d7e9e7710dd8e40ebb27c63439e24652eafccc2a7ab2a3c9ce42c7149f6
+keep: rust@sha256:04f0e0723d118faacb61b60a33b22658ecf57bc86c18f7ba98b4da1a7ac5a5bf
+
+=== container id in pull policy
+source: gitlab-k8s
+in: Using effective pull policy of [always] for container sha256:f6ed5d7e9e7710dd8e40ebb27c63439e24652eafccc2a7ab2a3c9ce42c7149f6
+keep: sha256:f6ed5d7e9e7710dd8e40ebb27c63439e24652eafccc2a7ab2a3c9ce42c7149f6
+
+=== short image name with tag and digest
+source: constructed
+in: Pulling docker image node:20-alpine@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4 ...
+keep: node:20-alpine@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+
+=== image with registry port and digest
+source: constructed
+in: image: registry.example.com:5000/team/app:v2.4.0@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+keep: team/app:v2.4.0@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+
+=== sha512 digest
+source: constructed
+in: resolved integrity sha512:0c01a3f988d83c2f52e9a7e5e8c2dfc8633de665884719757fcda729bd08c3c85179f7170446ac8337361ad01988fc8bf482a801324d50e960cb6ac9b63aa100
+keep: 0c01a3f988d83c2f52e9a7e5e8c2dfc8633de665884719757fcda729bd08c3c85179f7170446ac8337361ad01988fc8bf482a801324d50e960cb6ac9b63aa100
+
+=== buildkit manifest digest
+source: gitlab-docker
+in: #8 exporting manifest sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4 done
+keep: sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+
+=== docker push digest line
+source: gitlab-docker
+in: v1.4.0: digest: sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4 size: 1576
+keep: sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+
+=== layer blob url
+source: constructed
+in: GET https://registry.example.com/v2/acme/app/blobs/sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+keep: blobs/sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+
+=== waiting for pod on unknown node
+source: gitlab-k8s
+in: Waiting for pod gitlab/runner-4kq7mzpet-project-40011223-concurrent-0-wm2t8qkd to be running on the node <unknown>, status is Pending
+keep: gitlab/runner-4kq7mzpet-project-40011223-concurrent-0-wm2t8qkd
+
+=== waiting for pod on a node
+source: gitlab-k8s
+in: Waiting for pod gitlab/runner-4kq7mzpet-project-40011223-concurrent-1-nq4hfy7c to be running on the node node-a, status is Pending
+keep: gitlab/runner-4kq7mzpet-project-40011223-concurrent-1-nq4hfy7c
+
+=== waiting for pod with letters only suffix
+source: gitlab-k8s
+in: Waiting for pod gitlab/runner-4kq7mzpet-project-40011223-concurrent-0-hxqpirtg to be running on the node node-a, status is Pending
+keep: runner-4kq7mzpet-project-40011223-concurrent-0-hxqpirtg
+
+=== running on k8s runner pod
+source: gitlab-k8s
+in: Running on runner-4kq7mzpet-project-40011223-concurrent-0-wm2t8qkd via gitlab-runner-7d9c558b4d-k2m8p...
+keep: runner-4kq7mzpet-project-40011223-concurrent-0-wm2t8qkd
+keep: gitlab-runner-7d9c558b4d-k2m8p
+
+=== running on docker runner container
+source: gitlab-docker
+in: Running on runner-4kq7mzpet-project-40011223-concurrent-0 via 15c208ecc732...
+keep: runner-4kq7mzpet-project-40011223-concurrent-0
+
+=== pod disrupted
+source: gitlab-k8s
+in: ERROR: Job failed (system failure): pod "gitlab/runner-4kq7mzpet-project-40011223-concurrent-0-zd3v9tla" is disrupted: reason "TerminationByKubelet", message "The node was low on resource: ephemeral-storage."
+keep: gitlab/runner-4kq7mzpet-project-40011223-concurrent-0-zd3v9tla
+keep: ephemeral-storage
+
+=== pod events path
+source: gitlab-k8s
+in: Pod gitlab/runner-4kq7mzpet-project-40011223-concurrent-2-c8rk2mxa never became ready
+keep: runner-4kq7mzpet-project-40011223-concurrent-2-c8rk2mxa
+
+=== deployment pod name
+source: constructed
+in: Error from server: pods ci-cache/object-storage-gateway-7d9f8b6c5f-x2kqp not found
+keep: ci-cache/object-storage-gateway-7d9f8b6c5f-x2kqp
+
+=== container not ready
+source: gitlab-k8s
+in: 	ContainersNotReady: "containers with unready status: [build helper]"
+keep: [build helper]
+
+=== cache server url
+source: gitlab-k8s
+in: Using cache server http://cache.example.com:9000
+keep: cache.example.com:9000
+
+=== runner version
+source: gitlab-k8s
+in: Running with gitlab-runner 19.7.0 (9436a8e2)
+keep: Running with gitlab-runner 19.7.0 (9436a8e2)
+
+=== runner system id
+source: gitlab-docker
+in:   on docker-dind-runner 7Qm2xLpRt, system ID: r_Kd8sWq2LmZ4a
+keep:   on docker-dind-runner 7Qm2xLpRt, system ID: r_Kd8sWq2LmZ4a
+
+=== runner uuid
+source: gitlab-docker
+in:   UUID: 0196f2aa-1c3b-7d42-9e11-5b7a0c2d9f31
+keep:   UUID: 0196f2aa-1c3b-7d42-9e11-5b7a0c2d9f31
+
+=== executor
+source: gitlab-k8s
+in: Preparing the "kubernetes" executor
+keep: Preparing the "kubernetes" executor
+
+=== cpu line
+source: gitlab-k8s
+in: Running on CPU: Example CPU 1234 @ 2.00GHz (avx, avx2)
+keep: Running on CPU: Example CPU 1234 @ 2.00GHz (avx, avx2)
+
+=== gitaly correlation id
+source: gitlab-docker
+in: Gitaly correlation ID: b7c19d02e4a85f36-IST
+keep: Gitaly correlation ID: b7c19d02e4a85f36-IST
+
+=== builds path
+source: gitlab-k8s
+in: Reinitialized existing Git repository in /builds/acme/tools/shop-app/.git/
+keep: Reinitialized existing Git repository in /builds/acme/tools/shop-app/.git/
+
+=== detached checkout
+source: gitlab-docker
+in: Checking out 9ac41e07 as detached HEAD (ref is refs/merge-requests/13/head)...
+keep: Checking out 9ac41e07 as detached HEAD (ref is refs/merge-requests/13/head)...
+
+=== script line
+source: gitlab-docker
+in: $ bash .gitlab/ci/check-linux.sh
+keep: $ bash .gitlab/ci/check-linux.sh
+
+=== dpkg unpack
+source: gitlab-docker
+in: Preparing to unpack .../bsdutils_1%3a2.38.1-5+deb12u4_amd64.deb ...
+keep: Preparing to unpack .../bsdutils_1%3a2.38.1-5+deb12u4_amd64.deb ...
+
+=== dpkg setup
+source: gitlab-docker
+in: Setting up libsmartcols1:amd64 (2.38.1-5+deb12u4) ...
+keep: Setting up libsmartcols1:amd64 (2.38.1-5+deb12u4) ...
+
+=== apt failure
+source: gitlab-docker
+known: URL path with a mixed case file name
+in: W: Failed to fetch http://deb.debian.org/debian/dists/bookworm-updates/InRelease  Temporary failure resolving 'deb.debian.org'
+keep: W: Failed to fetch http://deb.debian.org/debian/dists/bookworm-updates/InRelease  Temporary failure resolving 'deb.debian.org'
+
+=== artifact upload
+source: gitlab-k8s
+in: gl-secret-detection-report.json: found 1 matching artifact files and directories
+keep: gl-secret-detection-report.json: found 1 matching artifact files and directories
+
+=== secret analyzer
+source: gitlab-k8s
+in: [INFO] [secrets] [2026-01-05T10:00:00Z] ▶ GitLab secrets analyzer v5.2.7
+keep: [INFO] [secrets] [2026-01-05T10:00:00Z] ▶ GitLab secrets analyzer v5.2.7
+
+=== scanner result
+source: gitlab-k8s
+in: [INFO] [secrets] [2026-01-05T10:00:00Z] ▶ 11:02PM INF no leaks found
+keep: [INFO] [secrets] [2026-01-05T10:00:00Z] ▶ 11:02PM INF no leaks found
+
+=== job succeeded
+source: gitlab-k8s
+in: Job succeeded
+keep: Job succeeded
+
+=== job failed
+source: gitlab-docker
+in: ERROR: Job failed: command terminated with exit code 1
+keep: ERROR: Job failed: command terminated with exit code 1
+
+=== toolchain
+source: github
+in:   stable-x86_64-pc-windows-msvc unchanged - rustc 1.100.1 (20ddd0171 2026-11-25)
+keep:   stable-x86_64-pc-windows-msvc unchanged - rustc 1.100.1 (20ddd0171 2026-11-25)
+
+=== rustup download
+source: github
+in:   curl --proto '=https' --tlsv1.2 --retry 10 --retry-connrefused --location --silent --show-error --fail https://win.rustup.rs/x86_64 --output 'D:\a\_temp\rustup-init.exe'
+keep:   curl --proto '=https' --tlsv1.2 --retry 10 --retry-connrefused --location --silent --show-error --fail https://win.rustup.rs/x86_64 --output 'D:\a\_temp\rustup-init.exe'
+
+=== cargo compiling
+source: github
+in:    Compiling tauri-plugin-single-instance v2.2.0
+keep:    Compiling tauri-plugin-single-instance v2.2.0
+
+=== cargo test ok
+source: gitlab-docker
+in: test result: ok. 214 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+keep: test result: ok. 214 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+=== cargo cache key name
+source: github
+in: ##[start-action display=Create cachekey;id=__dtolnay_rust-toolchain.rustc-version]
+keep: ##[start-action display=Create cachekey;id=__dtolnay_rust-toolchain.rustc-version]
+
+=== full ref disk
+source: gitlab-docker
+in: error: failed to write /builds/acme/tools/shop-app/target/debug/build: No space left on device (os error 28)
+keep: error: failed to write /builds/acme/tools/shop-app/target/debug/build: No space left on device (os error 28)
+
+=== npm log path
+source: gitlab-docker
+known: path with a timestamped file name
+in: npm error A complete log of this run can be found in: /root/.npm/_logs/2026-01-05T10_00_00_000Z-debug-0.log
+keep: npm error A complete log of this run can be found in: /root/.npm/_logs/2026-01-05T10_00_00_000Z-debug-0.log
+
+=== go skip
+source: gitlab-k8s
+in: === SKIP: internal/fsutil TestReadOnlyDir (0.00s)
+keep: === SKIP: internal/fsutil TestReadOnlyDir (0.00s)
+
+=== go package ok
+source: gitlab-k8s
+in: ok  	git.example.com/acme/demo-tui/internal/gitlab	2.114s
+keep: ok
+
+=== action download
+source: github
+in: Download action repository 'actions/cache@v4' (SHA:c3b4ca123134937cfd3a48468d40683a81993236)
+keep: Download action repository 'actions/cache@v4' (SHA:c3b4ca123134937cfd3a48468d40683a81993236)
+
+=== git sha label
+source: github
+in: sha: 40f0ba064d53faa31e2502b01b93203f5c5c4902
+keep: sha: 40f0ba064d53faa31e2502b01b93203f5c5c4902
+
+=== sonar gate
+source: gitlab-docker
+in: 10:11:12.345 INFO  QUALITY GATE STATUS: PASSED - View details on [MASKED]/dashboard?id=acme-tools-demo-tui
+keep: 10:11:12.345 INFO  QUALITY GATE STATUS: PASSED - View details on [MASKED]/dashboard?id=acme-tools-demo-tui
+
+=== sonar project key
+source: gitlab-docker
+known: the line says key:
+in: 10:11:12.345 INFO  Project key: acme-tools-demo-tui
+keep: 10:11:12.345 INFO  Project key: acme-tools-demo-tui
+
+=== cargo cache key
+source: gitlab-docker
+known: cache key with a hash, not a Kubernetes name
+in: Checking cache for 0_package-lock_src-tauri/Cargo-02b7431dd88760ad9a845192b4775e37b048996b-protected...
+keep: 0_package-lock_src-tauri/Cargo-
+
+=== cache download url
+source: gitlab-docker
+known: cache path with a hash
+in: Downloading cache from http://cache.example.com:9000/gitlab-runner-cache/project/40011223/0_package-lock_src-tauri/Cargo-09fd0b96b242ba18af201aa57f6413935f371eef-protected  etag="ec642bbfdcf754b5a95ec6169e67893c"
+keep: gitlab-runner-cache/project/
+
+=== rust test name
+source: gitlab-docker
+known: long identifier with underscores
+in: test model::tests::saving_options_keeps_the_panels_own_geometry ... ok
+keep: saving_options_keeps_the_panels_own_geometry
+
+=== go test name
+source: gitlab-k8s
+known: mixed case test path
+in: PASS internal/ui.TestWriteErrorsReadable/ApproveMergeRequest/01 (0.00s)
+keep: TestWriteErrorsReadable/ApproveMergeRequest
+
+=== test binary path
+source: github
+known: build output path with a hash
+in:      Running unittests src/lib.rs (target/debug/deps/shop_app_lib-a94cea53b68f18c2)
+keep: target/debug/deps/
+
+=== action pinned to a commit
+source: github
+known: a bare 40 hex value can be an old style token
+in: ##[group]Run actions/checkout@47ef5a09e0ade55a6ee8d5bb6e2f68aeee24993f
+keep: 47ef5a09e0ade55a6ee8d5bb6e2f68aeee24993f
+
+=== rustc commit hash
+source: github
+known: hash is not a commit context word
+in:   commit-hash: 8e5a71f8384e077fd58fa1e48044161f9cd2d5fe
+keep: 8e5a71f8384e077fd58fa1e48044161f9cd2d5fe
+
+=== debian secret library
+source: gitlab-docker
+known: name holds the word secret
+in: Setting up libsecret-1-0:amd64 (0.20.5-3) ...
+keep: libsecret-1-0:amd64
+
+=== github hidden token
+source: github
+known: already hidden by the server
+in:   token: ***
+keep: ***
+
+=== gitlab personal token
+source: constructed
+in: remote: using glpat<+>-ZJigrVNVz5RX15Sag3w9 for push
+keep: remote: using
+mask: ZJigrVNVz5RX15Sag3w9
+
+=== runner registration token
+source: constructed
+in: gitlab-runner register with glrt<+>-xvcuTpG6JjckjcwKclvi
+mask: xvcuTpG6JjckjcwKclvi
+
+=== github token
+source: constructed
+in: echo ghp<+>_ksWjLKpoEpOSmAhEfjIiHxwPqkZgbkE6ga3m
+mask: ksWjLKpoEpOSmAhEfjIiHxwPqkZgbkE6ga3m
+
+=== fine grained github token
+source: constructed
+in: auth github<+>_pat_rQSw3IK7CET7yf4s6BnRq0b7zoPQ2aqDoqkTaFOV
+mask: rQSw3IK7CET7yf4s6BnRq0b7zoPQ2aqDoqkTaFOV
+
+=== password assignment
+source: constructed
+in: password=5so6VduL7NVUqYgRUClYRo
+keep: password=
+mask: 5so6VduL7NVUqYgRUClYRo
+
+=== yaml password
+source: constructed
+in:   DB_PASSWORD: FdQPa9RO8zd5tTWr
+keep: DB_PASSWORD
+mask: FdQPa9RO8zd5tTWr
+
+=== export secret
+source: constructed
+in: $ export CLIENT_SECRET=V8zQw6iDQoCqjkX0F6ofZXIP
+keep: CLIENT_SECRET
+mask: V8zQw6iDQoCqjkX0F6ofZXIP
+
+=== bearer header
+source: constructed
+in: > Authorization: Bearer 0ZjCNGOZTJ2vJZLMxlyTlSHLstvGpI
+mask: 0ZjCNGOZTJ2vJZLMxlyTlSHLstvGpI
+
+=== private token header
+source: constructed
+in: PRIVATE-TOKEN: uP8CSRndGWw4k9w66iP3
+mask: uP8CSRndGWw4k9w66iP3
+
+=== private key block
+source: constructed
+in: -----BEGIN RSA PRIVATE<+> KEY-----
+in: rChE3oZhPbIdCXrb81GyBqvAhMAuk3B5LHYP3NhrDCBJv2JunoqEYDTiKGn8wYKZ
+in: WkLwE7P2Lp1wGcMJQO3InJVEfBp32zfkmRlYpyLNdibB7yh5BpgjVUzVXfKlFfr5
+in: d7E2ERk7DgbmBlgvNvI8oxEjFhkgRq4whuGD6nGVmBDIbQ8R
+in: -----END RSA PRIVATE<+> KEY-----
+in: exit code 1
+keep: exit code 1
+mask: rChE3oZhPbIdCXrb81GyBqvAhMAuk3B5LHYP3NhrDCBJv2JunoqEYDTiKGn8wYKZ
+mask: WkLwE7P2Lp1wGcMJQO3InJVEfBp32zfkmRlYpyLNdibB7yh5BpgjVUzVXfKlFfr5
+mask: d7E2ERk7DgbmBlgvNvI8oxEjFhkgRq4whuGD6nGVmBDIbQ8R
+
+=== cut off private key
+source: constructed
+in: -----BEGIN OPENSSH PRIVATE<+> KEY-----
+in: 6lPMhlFJKxivtkX72IPg4ZzebhMn2pLGyq60R8shqTLWBubHBCyjFxM4Ebxo9nQi
+in: x6xKoHGxXr6U0oZFK4GzCycS8X4qg1wAWIJX9aMvR26QPqDo0zDWA9WjP0EvMB47
+mask: 6lPMhlFJKxivtkX72IPg4ZzebhMn2pLGyq60R8shqTLWBubHBCyjFxM4Ebxo9nQi
+mask: x6xKoHGxXr6U0oZFK4GzCycS8X4qg1wAWIJX9aMvR26QPqDo0zDWA9WjP0EvMB47
+
+=== url password
+source: constructed
+in: git clone https://ci-bot:xVuQML1wXh5j82J31V@git.example.com/acme/app.git
+keep: git.example.com/acme/app.git
+mask: xVuQML1wXh5j82J31V
+
+=== password without scheme
+source: constructed
+in: connecting deploy:sSmC7uLsrYqYudHTle@db.example.com
+keep: db.example.com
+mask: sSmC7uLsrYqYudHTle
+
+=== password shaped like a tag without scheme
+source: constructed
+in: connecting deploy:1mrkdtzvz38s7p@registry.example.com/app
+mask: 1mrkdtzvz38s7p
+
+=== password before a host that starts with sha256
+source: constructed
+in: see admin:OMHRwvqMeJmvyNVc1Q@sha256-cache.example.com
+mask: OMHRwvqMeJmvyNVc1Q
+
+=== password before a short sha256 label
+source: constructed
+in: login admin:IpTFsj1R7B88M2qUMn@sha256:abc123
+mask: IpTFsj1R7B88M2qUMn
+
+=== curl user flag
+source: constructed
+in: curl -u deploy:rewi5a0Lsjw6C8240ZOb https://api.example.com
+mask: rewi5a0Lsjw6C8240ZOb
+
+=== docker login flag
+source: constructed
+in: docker login -u ci -p Acq6TbG9GSSM3Meera4J registry.example.com
+mask: Acq6TbG9GSSM3Meera4J
+
+=== bare hex secret
+source: constructed
+in: got aca0bab2ea425bb3fae9bb5da26088ac4463635fb561fbfc6f4fbca7820f343e
+mask: aca0bab2ea425bb3fae9bb5da26088ac4463635fb561fbfc6f4fbca7820f343e
+
+=== hex secret after a path
+source: constructed
+in: src/lib/acf447a49b70876eeb64135e85699897bff93af53db83d3773d6b0f2d8214660
+mask: acf447a49b70876eeb64135e85699897bff93af53db83d3773d6b0f2d8214660
+
+=== secret behind a sha256 equals sign
+source: constructed
+in: X-Hub-Signature-256 sha256=588843c94002df1ef315be373a2bff71be2554f16bba1bea0d1c5b1b4a94bc83
+mask: 588843c94002df1ef315be373a2bff71be2554f16bba1bea0d1c5b1b4a94bc83
+
+=== overlong value after sha256
+source: constructed
+in: sha256:e4122107667123fb7500fa3f5b7f48e491e5cce1ce38884a91b7c8dc9938fc8262099ffd36db673cf031bf0c25f96557
+mask: e4122107667123fb7500fa3f5b7f48e491e5cce1ce38884a91b7c8dc9938fc8262099ffd36db673cf031bf0c25f96557
+
+=== secret in a sha256 variable
+source: constructed
+in: API_TOKEN=sha256:12d5c0c0787a8fd3b2666e0707ee4994304f622070523332916c0456b37828e7
+mask: 12d5c0c0787a8fd3b2666e0707ee4994304f622070523332916c0456b37828e7
+
+=== sha512 length after sha256
+source: constructed
+in: sha256:5b9fcf90bdc2647d8926624741b050409875254f1213a21103424571e8e27815798e9234b3160fc5d9ac3b8a8997ce352b7570fb42f72df60d96837beda0c015
+mask: 5b9fcf90bdc2647d8926624741b050409875254f1213a21103424571e8e27815798e9234b3160fc5d9ac3b8a8997ce352b7570fb42f72df60d96837beda0c015
+
+=== base64 blob
+source: constructed
+in: data: pzgdTbzvUVSqvdoUFb6q5XmmI9B8y4v7zQOZgwDDoTzG==
+mask: pzgdTbzvUVSqvdoUFb6q5XmmI9B8y4v7zQOZgwDDoTzG
+
+=== lowercase random token
+source: constructed
+in: using d70hh556afzjiuxlxnyqr4uhmzahla7lydhrj7me8n7qkxb7 now
+mask: d70hh556afzjiuxlxnyqr4uhmzahla7lydhrj7me8n7qkxb7
+
+=== lowercase random token after a slash
+source: constructed
+in: gitlab/4i3f6n1ysej55e9yudei5pdx5boibwrpfjn2tbs15da1n20z
+mask: 4i3f6n1ysej55e9yudei5pdx5boibwrpfjn2tbs15da1n20z
+
+=== dashed random key
+source: constructed
+in: license jcw4y6pz-knlw56e6-wkoi23w0-1ah32lbh-xeuf7atw
+mask: jcw4y6pz-knlw56e6-wkoi23w0-1ah32lbh-xeuf7atw
+
+=== passphrase of words
+source: constructed
+in: phrase orange-window-planet-silver-forest-rocket-garden
+mask: orange-window-planet-silver-forest-rocket-garden
+
+=== multibyte around a url password
+source: constructed
+in: bağlantı deploy:oS0V3nbB5zZHYfXBwH@db.example.com çalışmadı
+keep: db.example.com
+mask: oS0V3nbB5zZHYfXBwH
+
+=== joined uuids
+source: constructed
+in: value ef679f4d-5b62-71cd-c3b6-d7d739422156-d00a56d1-2b48
+mask: ef679f4d-5b62-71cd-c3b6-d7d739422156-d00a56d1-2b48
+
+=== secret dressed as a pod name
+source: constructed
+in: got runner-project-kcykpjdc0xno-iz6mcrvm4izp-k5jyw9i3bi0o
+mask: runner-project-kcykpjdc0xno-iz6mcrvm4izp-k5jyw9i3bi0o
+
+=== long secret piece in a pod shape
+source: constructed
+in: gitlab/runner-b6wd5d26ld5w4s2u9xd0xumxdlpj9l0evr6tbkxe-project-7-concurrent-0
+mask: b6wd5d26ld5w4s2u9xd0xumxdlpj9l0evr6tbkxe
+
+=== mixed case token between words
+source: constructed
+in: runner-project-concurrent-3d1ILocLA3o68170ArqFEArmzrTc1TqfNs00lypr
+mask: 3d1ILocLA3o68170ArqFEArmzrTc1TqfNs00lypr
+
+=== aws key pair
+source: constructed
+in: AWS_ACCESS_KEY_ID=AKIA<+>HLLT2TBD21PONBCZCB13 AWS_SECRET_ACCESS_KEY=xWhOy9ugRKoY1WbTlDKFkNbgUi5BgBQAtknQXvIo
+mask: HLLT2TBD21PONBCZCB13
+mask: xWhOy9ugRKoY1WbTlDKFkNbgUi5BgBQAtknQXvIo
+
+=== presigned signature
+source: constructed
+in: Put "http://minio.example.com:9000/cache/a?X-Amz-Signature=9G4on6Pab6DK3qTFJsUroHYIEjIh3k15a9415cdd8006402f59dca595abd3"
+mask: 9G4on6Pab6DK3qTFJsUroHYIEjIh3k
+
+=== runner short token in upload line
+source: constructed
+in: Uploading artifacts... id=123 status=201 token=4UakCuXcJZXGjDrB7Ge3aV3leHuMTuwgku2PtWFnPjN6K6NLEpMXABJqfWNUm2xq
+mask: 4UakCuXcJZXGjDrB7Ge3aV3leHuMTuwgku2PtWFnPjN6K6NLEpMXABJqfWNUm2xq
+
+=== git extraheader
+source: constructed
+in: git config http.extraheader AUTHORIZATION: basic NQE3WoBA91SRhYRl5CsJTz5VFiDd2bIvgsePZ9Xz
+mask: NQE3WoBA91SRhYRl5CsJTz5VFiDd2bIvgsePZ9Xz
+
+=== token flag with a sha256 value
+source: constructed
+in: --token sha256:86dbb069689526375465bbf9724a2c1cdad74b5e60f2e07953a864c187cd2938
+mask: 86dbb069689526375465bbf9724a2c1cdad74b5e60f2e07953a864c187cd2938
+
+=== hmac key flag with a sha256 value
+source: constructed
+in: --hmac-key sha256:96e782d589dcebd6fd40209badc94a59a66f5bcd12fd812a930ccb485f9872ed
+mask: 96e782d589dcebd6fd40209badc94a59a66f5bcd12fd812a930ccb485f9872ed
+
+=== hmac variable with a sha256 value
+source: constructed
+in: MY_HMAC: sha256:f0a91c71ab5978a8840bb8aa2a8a7d52be4aa9569de516cce295fa4fe4dd1f77
+mask: f0a91c71ab5978a8840bb8aa2a8a7d52be4aa9569de516cce295fa4fe4dd1f77
+
+=== secret word before a sha256 value
+source: constructed
+in: secret sha256:1b6b9bb7bd2d4d62a2439b0c7962a51396eb56f64254a8bf86ff80095d4237de
+mask: 1b6b9bb7bd2d4d62a2439b0c7962a51396eb56f64254a8bf86ff80095d4237de
+
+=== signing key before a sha256 value
+source: constructed
+in: signing key sha256:a995c6b1423fda0ae8a68fde3bccc69ec1c4385684d883844f9c001986196c6f
+mask: a995c6b1423fda0ae8a68fde3bccc69ec1c4385684d883844f9c001986196c6f
+
+=== openssl hmac with a sha256 value
+source: constructed
+in: openssl dgst -sha256 -hmac sha256:c0416f8e8e1aca37199f6c8c948029e274926ab1886c643760cf66adefd4d164
+mask: c0416f8e8e1aca37199f6c8c948029e274926ab1886c643760cf66adefd4d164
+
+=== mysql password passphrase
+source: constructed
+in: mysql -u root --password river-candle4-orbit-mango-sunset-plume-harbor
+mask: river-candle4-orbit-mango-sunset-plume-harbor
+
+=== token flag passphrase
+source: constructed
+in: deploy --token river-candle4-orbit-mango-sunset-plume-harbor
+mask: river-candle4-orbit-mango-sunset-plume-harbor
+
+=== bare passphrase with a number
+source: constructed
+in: river-candle-orbit-mango-7421-sunset-plume-harbor
+mask: river-candle-orbit-mango-7421-sunset-plume-harbor
+
+=== bare passphrase with a short number
+source: constructed
+in: correct-horse-battery-staple-meadow-42-lantern
+mask: correct-horse-battery-staple-meadow-42-lantern
+
+=== passphrase password before a digest
+source: constructed
+in: user:river-candle4-orbit-mango-sunset-plume-harbor@sha256:ce275b31dee80d77ade788d28dce623d4c1065b336bf7dc249b971dc21f3d1e0
+mask: river-candle4-orbit-mango-sunset-plume-harbor
+
+=== short passphrase password before a digest
+source: constructed
+in: login admin:Tr0ub4dor-horse@sha256:8a31f8c8f2edd974c1dc16df1fc9261c134db9bef845abf49d4e7cb635aeb850
+mask: Tr0ub4dor-horse
+
+=== random password starting with a digit before a digest
+source: constructed
+in: login admin:7fq2kx9mzt@sha256:7dc1348b13556e43be144b5c891280af63f18a5aa8755f98e3d05c768d163619
+mask: 7fq2kx9mzt
+
+=== mixed case password after two slashes
+source: constructed
+in: //user:Passw0rd123@sha256:4671dd114e8b18eb10e201532423bfdb1e23f2f062b6c8b0a58e6b526cbb992d
+mask: Passw0rd123
+
+=== mixed case password after a path
+source: constructed
+in: foo/user:Passw0rd123@sha256:e16eb22f96cb88e7ae6e85b146c75456e0da9b4b272a60ee46875aaa14b1ce9c
+mask: Passw0rd123
+
+=== first query parameter
+source: constructed
+in: GET https://h.example.com/x?access_token=AHIS3hlyosbohK7q 200
+keep: ?access_token=
+mask: AHIS3hlyosbohK7q
+
+=== first query parameter api key
+source: constructed
+in: GET https://h.example.com/x?api_key=agkXGStSOyLzXS7q&page=2
+keep: &page=2
+mask: agkXGStSOyLzXS7q
+
+=== fragment parameter
+source: constructed
+in: redirect https://h.example.com/cb#access_token=Quwev1sNkhGeLg7q&state=ok
+keep: &state=ok
+mask: Quwev1sNkhGeLg7q
+
+=== token flag with a space
+source: constructed
+in: deploy --token r9ug8O0scwygEE7q --env prod
+keep: --env prod
+mask: r9ug8O0scwygEE7q
+
+=== password flag with a space
+source: constructed
+in: tool login --password 6mmiqVpXdcR90R7q --verbose
+keep: --verbose
+mask: 6mmiqVpXdcR90R7q
+
+=== api key flag with a space
+source: constructed
+in: tool --api-key BTcVTSV2PZvx1E7q
+keep: --api-key
+mask: BTcVTSV2PZvx1E7q
+
+=== quoted token flag
+source: constructed
+in: tool --client-secret "ODLZIjoEDYVRwN7q" run
+keep: run
+mask: ODLZIjoEDYVRwN7q
+
+=== single dash token flag
+source: constructed
+in: tool -token 01Vcrkao4aLWMP7q apply
+keep: apply
+mask: 01Vcrkao4aLWMP7q
+
+=== flag on a continuation line
+source: constructed
+in: tool --token \
+in:   JIs8wKmzhxvh1o7q
+keep: --token
+mask: JIs8wKmzhxvh1o7q
+
+=== mysql glued password
+source: constructed
+in: mysql -h db -u root -pMTdBWdRNEhjl7P7q shop
+keep: -u root
+keep: shop
+mask: MTdBWdRNEhjl7P7q
+
+=== sshpass password
+source: constructed
+in: sshpass -p V1aNPs6PereaBr7q ssh -p 2222 ci@host.example.com
+keep: ssh -p 2222
+mask: V1aNPs6PereaBr7q
+
+=== bare bearer
+source: constructed
+in: curl sends Bearer lSHORm211drE9q7q to the api
+keep: to the api
+mask: lSHORm211drE9q7q
+
+=== bare bearer lower case
+source: constructed
+in: header: bearer eGW3YMvIZFesFt7q
+mask: eGW3YMvIZFesFt7q
+
+=== token only userinfo
+source: constructed
+in: git clone https://zztJ48Ceuqi8iQ7q@git.example.com/acme/app.git
+keep: git.example.com/acme/app.git
+mask: zztJ48Ceuqi8iQ7q
+
+=== escaped json token
+source: constructed
+in: body: "{\"token\":\"ie7CzPw6Cfr5KX7q\",\"page\":2}"
+keep: \"page\":2
+mask: ie7CzPw6Cfr5KX7q
+
+=== unclosed quoted password
+source: constructed
+in: PASSWORD="irVIG0xpcSoJFe7q and more
+keep: PASSWORD=
+mask: irVIG0xpcSoJFe7q
+
+=== azure sas signature
+source: constructed
+in: PUT https://a.blob.core.windows.net/c/b?sv=2022-11-02&sig=aB3xYz9Q%2FkLm%2BnOp5rSt%3D&se=2026
+keep: &se=2026
+mask: aB3xYz9Q%2FkLm%2BnOp5rSt%3D
+
+=== mysql pwd variable
+source: constructed
+in: MYSQL_PWD=Gr3ASi8Cqio7Mx7q
+keep: MYSQL_PWD=
+mask: Gr3ASi8Cqio7Mx7q
+
+=== db pw variable
+source: constructed
+in: DB_PW=Hhu9u6Fj6af66z7q
+keep: DB_PW=
+mask: Hhu9u6Fj6af66z7q
+
+=== sonar login variable
+source: constructed
+in: SONAR_LOGIN=8ORSZzyK9OV8RG7q
+keep: SONAR_LOGIN=
+mask: 8ORSZzyK9OV8RG7q
+
+=== sonar login property
+source: constructed
+in: mvn verify -Dsonar.login=CookSjVavtaISn7q
+keep: mvn verify
+mask: CookSjVavtaISn7q
+
+=== google api key
+source: constructed
+in: using AI<+>zaMikmIbehgzIGdO4tzir60OkRNSeuIL7uPN0 now
+keep: using
+mask: AI<+>zaMikmIbehgzIGdO4tzir60OkRNSeuIL7uPN0
+
+=== docker hub token
+source: constructed
+in: using dckr<+>_pat_sbcYnhmbkelJh247Yk5BS8r4y0x now
+keep: using
+mask: dckr<+>_pat_sbcYnhmbkelJh247Yk5BS8r4y0x
+
+=== stripe live key
+source: constructed
+in: using sk<+>_live_pLr9jtqXzXZkQ8lElsC64FEs now
+keep: using
+mask: sk<+>_live_pLr9jtqXzXZkQ8lElsC64FEs
+
+=== stripe restricted key
+source: constructed
+in: using rk<+>_live_YtSK4CFyEDhZSrLmq1oE5PXl now
+keep: using
+mask: rk<+>_live_YtSK4CFyEDhZSrLmq1oE5PXl
+
+=== hugging face token
+source: constructed
+in: using hf<+>_wcxoBBtcrISBgaoZItblXOnQRuQTOvCFaK now
+keep: using
+mask: hf<+>_wcxoBBtcrISBgaoZItblXOnQRuQTOvCFaK
+
+=== token file flag
+source: constructed
+in: tool --token-file /run/secrets/token
+keep: tool --token-file /run/secrets/token
+
+=== password stdin flag
+source: constructed
+in: docker login -u ci --password-stdin registry.example.com
+keep: docker login -u ci --password-stdin registry.example.com
+
+=== bearer prose
+source: constructed
+in: Bearer token missing
+keep: Bearer token missing
+
+=== bearer prose two
+source: constructed
+in: error: bearer authentication failed
+keep: error: bearer authentication failed
+
+=== bearer realm
+source: constructed
+in: Www-Authenticate: Bearer realm="https://auth.example.com/token"
+keep: Www-Authenticate: Bearer realm="https://auth.example.com/token"
+
+=== expired token prose
+source: constructed
+in: the token expired
+keep: the token expired
+
+=== flag prose
+source: constructed
+in: the --password option is deprecated, pass --token or a config file
+keep: the --password option is deprecated, pass --token or a config file
+
+=== flag usage
+source: constructed
+in: usage: tool --token <TOKEN> --api-key $API_KEY --password "${DB_PASSWORD}"
+keep: usage: tool --token <TOKEN> --api-key $API_KEY --password "${DB_PASSWORD}"
+
+=== jest pass flag
+source: constructed
+in: jest --passWithNoTests src/login
+keep: jest --passWithNoTests src/login
+
+=== certificate path flag
+source: constructed
+in: tool --cert ./client.pem --key /etc/ssl/private/client.key
+keep: tool --cert ./client.pem --key /etc/ssl/private/client.key
+
+=== ssh port
+source: constructed
+in: ssh -p 2222 ci@host.example.com
+keep: ssh -p 2222 ci@host.example.com
+
+=== mkdir parents
+source: constructed
+in: mkdir -p dir/sub
+keep: mkdir -p dir/sub
+
+=== docker port mapping
+source: constructed
+in: docker run -p 8080:80 nginx
+keep: docker run -p 8080:80 nginx
+
+=== mysql prompt and port
+source: constructed
+in: mysql -p shop -P 3306
+keep: mysql -p shop -P 3306
+
+=== scp style git remote
+source: constructed
+in: git clone git@github.com:acme/x.git
+keep: git clone git@github.com:acme/x.git
+
+=== ssh url user
+source: constructed
+in: git clone ssh://git@github.com/acme/x.git
+keep: git clone ssh://git@github.com/acme/x.git
+
+=== plain url user
+source: constructed
+in: git clone https://contoso@dev.azure.com/contoso/app/_git/app
+keep: git clone https://contoso@dev.azure.com/contoso/app/_git/app
+
+=== image by digest
+source: constructed
+in: docker pull image@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+keep: docker pull image@sha256:34574ed664c54660d723da4587e46098283d56b21dfb5c8c57596d0761abc3f4
+
+=== page parameter
+source: constructed
+in: GET https://h.example.com/x?page=2
+keep: GET https://h.example.com/x?page=2
+
+=== working directory
+source: constructed
+in: PWD=/builds/acme/app
+keep: PWD=/builds/acme/app
+
+=== old working directory
+source: constructed
+in: OLDPWD=/builds/acme
+keep: OLDPWD=/builds/acme
+
+=== short signature word
+source: constructed
+in: kill sig=TERM sent
+keep: kill sig=TERM sent
+
+=== closing quote only
+source: constructed
+in: docker build --build-arg "TOKEN=" .
+keep: docker build --build-arg "TOKEN=" .
+
+=== vendor prefixes in words
+source: constructed
+in: import hf_hub_download from the sk_live_mode helper
+keep: import hf_hub_download from the sk_live_mode helper
+
+=== exec form token flag
+source: constructed
+in: args: ["--token", "Zq8vLm3xTa7Rw2"]
+keep: ["--token", "
+keep: "]
+mask: Zq8vLm3xTa7Rw2
+
+=== compact exec form token flag
+source: constructed
+in: ["deploy","--token","Zq8vLm3xTa7Rw2"]
+keep: "--token","
+keep: "]
+mask: Zq8vLm3xTa7Rw2
+
+=== token flag in parentheses
+source: constructed
+in: ran (--token Zq8vLm3xTa7Rw2) once
+keep: (--token
+keep: ) once
+mask: Zq8vLm3xTa7Rw2
+
+=== token flag in backticks
+source: constructed
+in: ran `--token Zq8vLm3xTa7Rw2` once
+keep: `--token
+keep: ` once
+mask: Zq8vLm3xTa7Rw2
+
+=== connection string pwd
+source: constructed
+in: Server=db;Uid=sa;Pwd=Zq8vLm3xTa7Rw2;
+keep: Uid=sa;Pwd=
+mask: Zq8vLm3xTa7Rw2
+
+=== working directory after a semicolon
+source: constructed
+in: cd x; PWD=/y
+keep: cd x; PWD=/y
+
+=== windows working directory
+source: constructed
+in: INIT_PWD=C:\x
+keep: INIT_PWD=C:\x
+
+=== docker port mapping beside mysql
+source: constructed
+in: docker run --name mysql -p3306:3306 mysql:8
+keep: docker run --name mysql -p3306:3306 mysql:8
+
+=== mysql port word
+source: constructed
+in: mysql -port 3306 shop
+keep: mysql -port 3306 shop
+
+=== password help text
+source: constructed
+in:   --password string   the account password
+keep:   --password string   the account password
+
+=== flag not found message
+source: constructed
+in: error: argument --token found twice
+keep: error: argument --token found twice
+
+=== flag metavariable name
+source: constructed
+in: usage: login --token name
+keep: usage: login --token name
+
+=== flag named in backticks
+source: constructed
+in: the `--token` switch sets it
+keep: the `--token` switch sets it
+
+=== docker build secret
+source: constructed
+in: docker build --secret id=npmrc,src=.npmrc .
+keep: docker build --secret id=npmrc,src=.npmrc .
+
+=== sort key column
+source: constructed
+in: sort --key 2 data.csv
+keep: sort --key 2 data.csv

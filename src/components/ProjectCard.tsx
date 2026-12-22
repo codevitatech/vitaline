@@ -20,7 +20,9 @@ type Panel = "none" | "jobs" | "mrs";
 export function ProjectCard({ entry, onAction, onError }: Props) {
   const [open, setOpen] = useState<Panel>("none");
   const [stageFilter, setStageFilter] = useState<string | null>(null);
-  const [trace, setTrace] = useState<JobInfo | null>(null);
+  // The pipeline id stays with the open log: a newer pipeline must not send
+  // the open log's job to another pipeline.
+  const [trace, setTrace] = useState<{ job: JobInfo; pipelineId: number } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const { project, pipeline, mergeRequests } = entry;
@@ -171,7 +173,7 @@ export function ProjectCard({ entry, onAction, onError }: Props) {
                 job={job}
                 onAction={onAction}
                 onError={onError}
-                onShowTrace={setTrace}
+                onShowTrace={(job) => setTrace({ job, pipelineId: pipeline.id })}
               />
             ))
           )}
@@ -186,9 +188,11 @@ export function ProjectCard({ entry, onAction, onError }: Props) {
 
       {trace && (
         <TraceModal
+          // Another job starts afresh: no preview left from the last one.
+          key={`${trace.pipelineId}:${trace.job.id}`}
           projectId={project.id}
-          pipelineId={pipeline.id}
-          job={trace}
+          pipelineId={trace.pipelineId}
+          job={trace.job}
           onClose={() => setTrace(null)}
         />
       )}

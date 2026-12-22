@@ -1,12 +1,18 @@
+mod aicmd;
 mod azure;
 mod commands;
 mod config;
 mod github;
 mod gitlab;
+mod handoff;
+mod http_limit;
+mod http_policy;
 mod log;
+mod mark;
 mod model;
 mod notch;
 mod poller;
+mod prompt;
 mod providers;
 mod refresh;
 mod secrets;
@@ -14,6 +20,7 @@ mod state;
 mod tray;
 mod widget;
 
+pub use handoff::{attach_helper_console, helper_mode};
 use tauri::Manager;
 
 use crate::model::DisplayMode;
@@ -60,6 +67,9 @@ pub fn run() {
             commands::cancel_job,
             commands::play_job,
             commands::job_trace,
+            commands::prepare_failure_prompt,
+            commands::build_failure_prompt,
+            commands::ask_ai,
             commands::set_notch_size,
             commands::set_notch_visible,
             commands::notch_metrics,
@@ -70,12 +80,17 @@ pub fn run() {
             commands::open_external,
             commands::quit_app,
             commands::log_path,
+            commands::validate_ai_command,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
 
             log::init(&handle);
             log::line("app starting");
+
+            // A hand-off folder left behind holds a prompt; it must not wait
+            // for the next hand-off. Off the main thread: it reads the disk.
+            std::thread::spawn(handoff::sweep_stale);
 
             let config = config::load(&handle);
             let mut tokens = std::collections::HashMap::new();
@@ -140,6 +155,10 @@ pub fn run() {
             // events; see `notch::watch_cursor` for why.
             #[cfg(target_os = "macos")]
             notch::watch_cursor(handle.clone());
+
+            // Keeps the bar on the primary display when displays change.
+            #[cfg(windows)]
+            notch::watch_display(handle.clone());
 
             // If there's no project yet, take the user straight to settings.
             if !start_collapsed || handle.state::<AppState>().config.read().watched.is_empty() {

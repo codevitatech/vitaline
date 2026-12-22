@@ -357,6 +357,33 @@ pub struct AppConfig {
     pub display_mode: DisplayMode,
     #[serde(default)]
     pub widget: WidgetConfig,
+    /// Experiments that are off until the user turns them on.
+    #[serde(default)]
+    pub labs: LabsConfig,
+}
+
+/// Settings > Labs. Stored as the user typed it: `aicmd::validate` is the
+/// judge, while the user types and again before every hand-off, so a config
+/// holding a refused command still loads and the settings window shows why.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LabsConfig {
+    /// "AI help for failed jobs".
+    pub ai_help: bool,
+    /// The user's AI tool: program first, then one argument per entry.
+    pub ai_command: Vec<String>,
+    pub ai_workdir: AiWorkdir,
+}
+
+/// Where the AI tool is started.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum AiWorkdir {
+    /// A new empty folder each time.
+    #[default]
+    Temp,
+    /// A folder the user chose.
+    Folder { path: String },
 }
 
 fn default_poll() -> u64 {
@@ -391,6 +418,7 @@ impl Default for AppConfig {
             notify_only_watched_branch_mr: true,
             display_mode: DisplayMode::default(),
             widget: WidgetConfig::default(),
+            labs: LabsConfig::default(),
         }
     }
 }
@@ -427,6 +455,11 @@ impl AppConfig {
         } else {
             1.0
         };
+        // A command over the size limits is dropped, not cut: a cut command
+        // would be a different command. Empty means "copy the prompt only".
+        if crate::aicmd::too_long(&self.labs.ai_command) {
+            self.labs.ai_command.clear();
+        }
         self.watched.retain(|p| !p.id.trim().is_empty());
         for p in &mut self.watched {
             p.id = p.id.trim().trim_matches('/').to_string();
@@ -603,6 +636,50 @@ mod tests {
         assert_eq!(config.widget.width, default_widget_width());
     }
 
+    /// A config file written before Labs existed has no `labs`; it must load
+    /// with every experiment off, and a saved one must read back unchanged.
+    #[test]
+    fn labs_config_defaults_and_round_trips() {
+        let old: AppConfig = serde_json::from_str(r#"{"gitlabUrl":"https://gitlab.com"}"#)
+            .expect("a pre-labs config should still deserialize");
+        assert_eq!(old.labs, LabsConfig::default());
+        assert!(!old.labs.ai_help);
+        assert!(old.labs.ai_command.is_empty());
+        assert_eq!(old.labs.ai_workdir, AiWorkdir::Temp);
+
+        let config = AppConfig {
+            labs: LabsConfig {
+                ai_help: true,
+                ai_command: vec!["claude".into(), "{prompt}".into()],
+                ai_workdir: AiWorkdir::Folder {
+                    path: "/work".into(),
+                },
+            },
+            ..AppConfig::default()
+        };
+        let json = serde_json::to_value(&config).unwrap();
+        assert_eq!(
+            json["labs"]["aiWorkdir"],
+            serde_json::json!({"kind": "folder", "path": "/work"})
+        );
+        let back: AppConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(back.labs, config.labs);
+        let temp = serde_json::to_value(LabsConfig::default()).unwrap();
+        assert_eq!(temp["aiWorkdir"], serde_json::json!({"kind": "temp"}));
+    }
+
+    #[test]
+    fn oversized_ai_command_is_dropped() {
+        let config = AppConfig {
+            labs: LabsConfig {
+                ai_command: vec!["x".repeat(crate::aicmd::MAX_LINE_BYTES + 1)],
+                ..LabsConfig::default()
+            },
+            ..AppConfig::default()
+        };
+        assert!(config.sanitized().labs.ai_command.is_empty());
+    }
+
     /// Everything on the widget's config except the field under test.
     fn with_widget(widget: WidgetConfig) -> AppConfig {
         AppConfig {
@@ -761,5 +838,46 @@ mod tests {
         assert_eq!(tone_of("running"), Tone::Busy);
         assert_eq!(tone_of("pending"), Tone::Warn);
         assert_eq!(tone_of("something-else"), Tone::Idle);
+    }
+
+    /// Every field a 0.2.1 config file holds, none at its default, so that a
+    /// dropped or renamed field cannot hide behind `#[serde(default)]`.
+    #[test]
+    fn a_0_2_1_config_keeps_every_setting_and_saves_back_without_loss() {
+        let old = serde_json::json!({
+            "gitlabUrl": "http://gitlab.corp.example",
+            "githubUrl": "https://ghe.example.com/api/v3",
+            "azureOrgUrl": "https://dev.azure.com/org",
+            "watched": [
+                {"id": "group/app", "provider": "gitlab", "gitRef": "main", "label": "Uygulama ✓"},
+                {"id": "o/r", "provider": "github", "gitRef": null, "label": null},
+                {"id": "Project/12", "provider": "azure", "gitRef": "dev", "label": "a"}
+            ],
+            "pollSeconds": 45,
+            "notifyOnFailure": false,
+            "notifyOnRecovery": false,
+            "startCollapsed": false,
+            "showOnAllSpaces": false,
+            "topOffset": 6,
+            "notchWidth": 520,
+            "horizontalOffset": -120,
+            "watchMergeRequests": false,
+            "notifyOnNewMergeRequest": false,
+            "notifyOnlyWatchedBranchMr": false,
+            "displayMode": "widget",
+            "widget": {
+                "x": -40, "y": 80, "width": 420, "height": 500,
+                "layer": "desktop", "opacity": 0.5
+            }
+        });
+        let config = serde_json::from_value::<AppConfig>(old.clone())
+            .unwrap()
+            .sanitized();
+        assert_eq!(config.labs, LabsConfig::default());
+
+        let mut saved = serde_json::to_value(&config).unwrap();
+        let labs = saved.as_object_mut().unwrap().remove("labs").unwrap();
+        assert_eq!(labs["aiHelp"], serde_json::json!(false));
+        assert_eq!(saved, old);
     }
 }

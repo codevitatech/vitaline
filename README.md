@@ -106,6 +106,25 @@ Announcements (a new MR/PR, a pipeline that broke or recovered) show up as a
 strip above the footer instead of the notch's scrolling ticker; clicking it
 opens the MR in the browser. Desktop notifications are unaffected by the mode.
 
+## AI help for failed jobs (Labs)
+
+Off by default: turn it on in Settings → Labs. The log of a failed job then has
+an **Ask AI** button. It builds a prompt from the job's error lines and log tail,
+and optionally the changed files and the job's CI definition, and shows it to you
+before anything else happens. Known kinds of secrets are masked, but read the
+prompt before you share it.
+
+- **Copy** puts the prompt on the clipboard, for any tool you like.
+- **Ask \<tool\>** appears when you have set a command in Settings → Labs: an AI
+  tool installed on your computer, one argument per line, with `{prompt}` as
+  exactly one of them. It opens in a new window (macOS and Windows). Commands with
+  a flag that lets the tool act without asking are refused.
+
+Vitaline calls no AI service, stores no AI key and sends nothing on its own; what
+your own tool does with the prompt is up to that tool. The tool gets the prompt as
+a command line argument, which on macOS other accounts on the same computer can
+see while the tool runs.
+
 ## Screenshots
 
 The projects in these images are sample data.
@@ -142,7 +161,7 @@ The projects in these images are sample data.
 
 Requirements:
 
-- Node.js 18+
+- Node.js 22+ (CI uses Node 26 LTS)
 - Rust toolchain (`rustup`)
 - **Windows:** WebView2 Runtime (comes pre-installed on Windows 11) and the
   C++ component of Visual Studio Build Tools

@@ -10,6 +10,7 @@ import {
   previewNotchPlacement,
   saveConfig,
   setToken,
+  validateAiCommand,
 } from "./lib/api";
 import type {
   AppConfig,
@@ -19,6 +20,25 @@ import type {
   WatchedProject,
 } from "./types";
 import { Wordmark } from "./components/Wordmark";
+
+/** Fills the AI tool field; one argument per entry. */
+const AI_EXAMPLES: { name: string; command: string[] }[] = [
+  { name: "claude", command: ["claude", "--permission-mode", "plan", "{prompt}"] },
+  { name: "gemini", command: ["gemini", "-i", "{prompt}"] },
+  { name: "ollama", command: ["ollama", "run", "qwen3", "{prompt}"] },
+];
+
+/** The lines the user means: trimmed, blank lines dropped. */
+const cleanCommand = (lines: string[]) =>
+  lines.map((l) => l.trim()).filter((l) => l.length > 0);
+
+/** A heads-up only: the hand-off in Rust refuses a folder that is not usable. */
+const isAbsolutePath = (p: string) => /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(p);
+
+type AiCheck =
+  | { ok: true; text: string }
+  | { ok: false; text: string }
+  | null;
 
 const EMPTY_PROJECT: WatchedProject = {
   id: "",
@@ -151,6 +171,40 @@ export function Settings() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [logFile, setLogFile] = useState<string | null>(null);
+  const [aiCheck, setAiCheck] = useState<AiCheck>(null);
+  // The folder path survives a switch back to "new empty folder".
+  const [keptFolder, setKeptFolder] = useState("");
+
+  // Shows what Rust says about the AI tool command; it never decides itself.
+  const aiHelp = config?.labs.aiHelp ?? false;
+  const aiCommandText = (config?.labs.aiCommand ?? []).join("\n");
+  useEffect(() => {
+    const argv = cleanCommand(aiCommandText.split("\n"));
+    if (!aiHelp || argv.length === 0) {
+      setAiCheck(null);
+      return;
+    }
+    let alive = true;
+    // The old answer is about the old text.
+    setAiCheck(null);
+    const timer = window.setTimeout(() => {
+      validateAiCommand(argv)
+        .then((found) => {
+          if (alive)
+            setAiCheck({
+              ok: true,
+              text: `Found ${found.toolName} at ${found.program}`,
+            });
+        })
+        .catch((e) => {
+          if (alive) setAiCheck({ ok: false, text: errorText(e) });
+        });
+    }, 300);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [aiHelp, aiCommandText]);
 
   useEffect(() => {
     Promise.all([getConfig(), getTokenStates()])
@@ -188,6 +242,9 @@ export function Settings() {
 
   const patch = (next: Partial<AppConfig>) => setConfig({ ...config, ...next });
 
+  const patchLabs = (next: Partial<AppConfig["labs"]>) =>
+    patch({ labs: { ...config.labs, ...next } });
+
   const patchProject = (index: number, next: Partial<WatchedProject>) => {
     const watched = config.watched.map((p, i) =>
       i === index ? { ...p, ...next } : p,
@@ -218,6 +275,14 @@ export function Settings() {
         label: p.label && p.label.trim() ? p.label.trim() : null,
       }))
       .filter((p) => p.id.length > 0),
+    labs: {
+      ...config.labs,
+      aiCommand: cleanCommand(config.labs.aiCommand),
+      aiWorkdir:
+        config.labs.aiWorkdir.kind === "folder"
+          ? { kind: "folder", path: config.labs.aiWorkdir.path.trim() }
+          : config.labs.aiWorkdir,
+    },
   });
 
   const persistVisibleConfig = async () => {
@@ -737,6 +802,108 @@ export function Settings() {
             Stay on every desktop / above full-screen apps (macOS)
           </span>
         </label>
+      </section>
+
+      <section>
+        <h2>Labs</h2>
+        <p className="hint">
+          Experiments. Off until you turn them on; they may change or go away.
+        </p>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={config.labs.aiHelp}
+            onChange={(e) => patchLabs({ aiHelp: e.target.checked })}
+          />
+          <span>AI help for failed jobs</span>
+        </label>
+        <p className="hint">
+          Adds Ask AI to the log of a failed job. It builds a prompt about the
+          failure, with secrets masked, and shows it to you first. Vitaline
+          never calls an AI service itself.
+        </p>
+
+        {config.labs.aiHelp && (
+          <div className="sub">
+            <label className="block">
+              <span>Your AI tool (optional)</span>
+              <textarea
+                className="mono"
+                rows={5}
+                spellCheck={false}
+                value={config.labs.aiCommand.join("\n")}
+                onChange={(e) =>
+                  patchLabs({ aiCommand: e.target.value.split("\n") })
+                }
+              />
+            </label>
+            <p className="hint">
+              One argument per line. One line must be exactly{" "}
+              <code>{"{prompt}"}</code>. Leave empty to copy the prompt only.
+            </p>
+            {aiCheck && (
+              <p className={aiCheck.ok ? "ok" : "err"}>{aiCheck.text}</p>
+            )}
+            <div className="row">
+              <span>Examples:</span>
+              {AI_EXAMPLES.map((ex) => (
+                <button
+                  key={ex.name}
+                  type="button"
+                  onClick={() => patchLabs({ aiCommand: ex.command })}
+                >
+                  {ex.name}
+                </button>
+              ))}
+            </div>
+
+            <p className="labs-heading">Where the tool runs</p>
+            <label className="check">
+              <input
+                type="radio"
+                name="ai-workdir"
+                checked={config.labs.aiWorkdir.kind === "temp"}
+                onChange={() => {
+                  if (config.labs.aiWorkdir.kind === "folder")
+                    setKeptFolder(config.labs.aiWorkdir.path);
+                  patchLabs({ aiWorkdir: { kind: "temp" } });
+                }}
+              />
+              <span>A new empty folder each time (recommended)</span>
+            </label>
+            <label className="check">
+              <input
+                type="radio"
+                name="ai-workdir"
+                checked={config.labs.aiWorkdir.kind === "folder"}
+                onChange={() =>
+                  patchLabs({ aiWorkdir: { kind: "folder", path: keptFolder } })
+                }
+              />
+              <span>A folder I choose</span>
+            </label>
+            {config.labs.aiWorkdir.kind === "folder" && (
+              <>
+              <input
+                type="text"
+                placeholder="Folder path"
+                value={config.labs.aiWorkdir.path}
+                onChange={(e) =>
+                  patchLabs({
+                    aiWorkdir: { kind: "folder", path: e.target.value },
+                  })
+                }
+              />
+              {!isAbsolutePath(config.labs.aiWorkdir.path.trim()) && (
+                <p className="err">
+                  Enter the full path of an existing folder. Until then the
+                  tool will not be started.
+                </p>
+              )}
+              </>
+            )}
+          </div>
+        )}
       </section>
 
       {logFile && (
