@@ -276,7 +276,10 @@ export interface HandoffInfo {
   /** Names this preview; `askAi` sends it back. */
   launchId: number;
   toolName: string;
-  /** The program and arguments on one escaped line, `{prompt}` as typed. */
+  /**
+   * The program and arguments on one escaped line, `{prompt}` as typed and
+   * plain keys masked.
+   */
   command: string;
   /** The user's folder; null for a new empty one. */
   workdir: string | null;

@@ -105,6 +105,33 @@ pub struct HoverRect {
 static LAST_GEOMETRY: parking_lot::Mutex<Option<(u32, u32, HoverRect)>> =
     parking_lot::Mutex::new(None);
 
+/// Whether the macOS notch window is on screen: set by `reveal`, cleared by
+/// `conceal`, and set in `lib.rs` where the window is first shown without
+/// `reveal`. It is stored on the main thread right beside the real `show` or
+/// `hide`, so that the two keep one order when `reveal` and `conceal` come from
+/// different threads. `watch_cursor` reads it, so that a hidden notch emits no
+/// hover.
+/// (Windows asks the system instead, see `notch_visible`.)
+#[cfg(target_os = "macos")]
+pub static NOTCH_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// One tick of a cursor watcher. `active`: the notch is on screen and in use.
+/// `inside`: whether the cursor is in the hover zone, `None` if not read.
+/// Returns the new `was_inside` and the value to emit. A notch that is not
+/// active emits the one leave it owes and then nothing; without that leave a
+/// panel open at that moment would still be open when the notch comes back,
+/// since there is no DOM mouseleave to close it (see `watch_cursor`).
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn hover_step(active: bool, was_inside: bool, inside: Option<bool>) -> (bool, Option<bool>) {
+    if !active {
+        return (false, was_inside.then_some(false));
+    }
+    match inside {
+        Some(inside) => (inside, (inside != was_inside).then_some(inside)),
+        None => (was_inside, None),
+    }
+}
+
 /// Watches the cursor and emits `HOVER_EVENT` when it enters the notch.
 ///
 /// WHY THIS IS NEEDED: the panel's `onMouseEnter` relies on WKWebView's
@@ -122,6 +149,7 @@ static LAST_GEOMETRY: parking_lot::Mutex<Option<(u32, u32, HoverRect)>> =
 #[cfg(target_os = "macos")]
 pub fn watch_cursor(app: AppHandle) {
     use std::ffi::c_void;
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
     use tauri::Emitter;
 
@@ -162,35 +190,26 @@ pub fn watch_cursor(app: AppHandle) {
         loop {
             ticker.tick().await;
 
-            // In widget mode the notch is off screen. Its webview keeps
-            // running (so switching back is instant), so a hover event here
-            // would still open and resize a window nobody can see.
+            // Hidden (Hide, widget mode) the notch is off screen, but its
+            // webview keeps running (so showing it again is instant), so a
+            // hover event would still open and resize a window nobody can see.
             let notch_mode = app
                 .try_state::<crate::state::AppState>()
                 .map(|state| state.config.read().display_mode == crate::model::DisplayMode::Notch)
                 .unwrap_or(true);
-            if !notch_mode {
-                // Emit the leave we owe the frontend. Without it, a panel
-                // that was open at the moment the user switched to widget
-                // mode would still be open when they switch back -- there's
-                // no DOM mouseleave to close it (see the note above).
-                if was_inside {
-                    was_inside = false;
-                    let _ = app.emit(HOVER_EVENT, false);
-                }
-                continue;
-            }
+            let active = notch_mode && NOTCH_SHOWN.load(Ordering::Acquire);
 
-            let Some(zone) = *HOT_ZONE.lock() else {
-                continue;
-            };
-            let Some(point) = cursor() else { continue };
+            let inside = active
+                .then(|| {
+                    let (x, y, w, h) = (*HOT_ZONE.lock())?;
+                    let point = cursor()?;
+                    Some(point.x >= x && point.x <= x + w && point.y >= y && point.y <= y + h)
+                })
+                .flatten();
 
-            let (x, y, w, h) = zone;
-            let inside = point.x >= x && point.x <= x + w && point.y >= y && point.y <= y + h;
-
-            if inside != was_inside {
-                was_inside = inside;
+            let (next, emit) = hover_step(active, was_inside, inside);
+            was_inside = next;
+            if let Some(inside) = emit {
                 let _ = app.emit(HOVER_EVENT, inside);
             }
         }
@@ -621,24 +640,19 @@ pub fn watch_display(app: AppHandle) {
                 check_frame(&app, "display check");
             }
 
-            // Idle in widget mode, after emitting the leave we owe the
-            // frontend (see `watch_cursor`).
-            if !in_notch_mode(&app) || !notch_visible() {
-                if was_inside {
-                    was_inside = false;
-                    let _ = app.emit(HOVER_EVENT, false);
-                }
-                continue;
-            }
+            // Idle in widget mode and while hidden (see `hover_step`).
+            let active = in_notch_mode(&app) && notch_visible();
+            let inside = active
+                .then(|| {
+                    let zone = (*HOT_ZONE.lock())?;
+                    let (x, y) = cursor_position()?;
+                    Some(zone_contains(zone, x, y))
+                })
+                .flatten();
 
-            let zone = *HOT_ZONE.lock();
-            let Some(zone) = zone else { continue };
-            let Some((x, y)) = cursor_position() else {
-                continue;
-            };
-            let inside = zone_contains(zone, x, y);
-            if inside != was_inside {
-                was_inside = inside;
+            let (next, emit) = hover_step(active, was_inside, inside);
+            was_inside = next;
+            if let Some(inside) = emit {
                 let _ = app.emit(HOVER_EVENT, inside);
             }
         }
@@ -1417,6 +1431,7 @@ pub fn conceal(app: &AppHandle) {
             // SAFETY: run_on_main_thread guarantees we're on the main thread.
             unsafe { cgs::leave(ptr as *mut objc2::runtime::AnyObject) };
             let _ = main_thread_window.hide();
+            NOTCH_SHOWN.store(false, std::sync::atomic::Ordering::Release);
         });
         return;
     }
@@ -1441,6 +1456,17 @@ pub fn reveal(app: &AppHandle) {
         (config.show_on_all_spaces, Placement::of(&config))
     };
 
+    // macOS: the flag goes with the `show` (see `NOTCH_SHOWN`). Both are queued
+    // ahead of what follows, so the order is the same from any thread.
+    #[cfg(target_os = "macos")]
+    {
+        let main_thread_window = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            let _ = main_thread_window.show();
+            NOTCH_SHOWN.store(true, std::sync::atomic::Ordering::Release);
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
     let _ = window.show();
     apply_behaviour(&window, show_on_all_spaces);
 
@@ -1691,6 +1717,43 @@ mod tests {
             width,
             height,
         })
+    }
+
+    #[test]
+    fn a_notch_hidden_under_the_cursor_emits_one_leave() {
+        assert_eq!(hover_step(false, true, None), (false, Some(false)));
+        assert_eq!(hover_step(false, false, None), (false, None));
+    }
+
+    #[test]
+    fn a_hidden_notch_stays_silent_whatever_the_cursor_does() {
+        for inside in [None, Some(true), Some(false)] {
+            assert_eq!(
+                hover_step(false, false, inside),
+                (false, None),
+                "{inside:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_notch_shown_again_under_the_cursor_emits_an_enter() {
+        let (was_inside, _) = hover_step(false, true, None);
+        assert_eq!(hover_step(true, was_inside, Some(true)), (true, Some(true)));
+    }
+
+    #[test]
+    fn a_shown_notch_emits_only_changes() {
+        for (was, inside, expected) in [
+            (false, Some(false), (false, None)),
+            (false, Some(true), (true, Some(true))),
+            (true, Some(true), (true, None)),
+            (true, Some(false), (false, Some(false))),
+            // No reading (no zone or cursor yet): nothing changes.
+            (true, None, (true, None)),
+        ] {
+            assert_eq!(hover_step(true, was, inside), expected, "{was} {inside:?}");
+        }
     }
 
     // The expected values are the rects measured on Windows.

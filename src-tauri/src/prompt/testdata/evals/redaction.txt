@@ -943,6 +943,27 @@ source: constructed
 in: INIT_PWD=C:\x
 keep: INIT_PWD=C:\x
 
+=== password flag after a mysql driver
+source: constructed
+in: migrate -driver mysql -password MTdBWdRNEhjl7P7q up
+keep: migrate -driver mysql -password
+keep: up
+mask: MTdBWdRNEhjl7P7q
+
+=== password flag after a quoted mysql driver
+source: constructed
+in: migrate -driver "mysql" -password MTdBWdRNEhjl7P7q up
+keep: migrate -driver "mysql" -password
+keep: up
+mask: MTdBWdRNEhjl7P7q
+
+=== password flag after a glued mysql driver
+source: constructed
+in: migrate --driver="mysql" -user root -password MTdBWdRNEhjl7P7q up
+keep: -user root -password
+keep: up
+mask: MTdBWdRNEhjl7P7q
+
 === docker port mapping beside mysql
 source: constructed
 in: docker run --name mysql -p3306:3306 mysql:8
@@ -982,3 +1003,512 @@ keep: docker build --secret id=npmrc,src=.npmrc .
 source: constructed
 in: sort --key 2 data.csv
 keep: sort --key 2 data.csv
+
+=== bearer double quoted
+source: constructed
+in: sending Bearer "Zq8vLm3x<+>Ta7Rw2" to the api
+keep: sending Bearer "
+keep: " to the api
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== bearer single quoted
+source: constructed
+in: curl sends bEaReR 'Zq8vLm3x<+>Ta7Rw2'
+keep: curl sends bEaReR '
+keep: '
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== bearer upper case quoted without closing quote
+source: constructed
+in: BEARER "Zq8vLm3x<+>Ta7Rw2
+keep: BEARER "
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== bearer in escaped quotes
+source: constructed
+in: "header": "Bearer \"Zq8vLm3x<+>Ta7Rw2\""
+keep: Bearer \"
+keep: \""
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== two bearers on a line
+source: constructed
+in: Bearer "Zq8vLm3x<+>Ta7Rw2" then Bearer 'Kp4nXs9d<+>Qe2Lb6' done
+keep: then Bearer '
+keep: ' done
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== bearer quoted word
+source: constructed
+in: the header must be Bearer "token" in this call
+keep: the header must be Bearer "token" in this call
+
+=== bearer quoted variable
+source: constructed
+in: use Bearer "$API_TOKEN" or Bearer '<token>'
+keep: use Bearer "$API_TOKEN" or Bearer '<token>'
+
+=== bearer closing a string
+source: constructed
+in: header := "Bearer " + tok
+keep: header := "Bearer " + tok
+
+=== escaped ampersand signature
+source: constructed
+in: "url":"https://a.blob.core.windows.net/c/b?sv=2022-11-02\u0026sig=Zq8vLm3x<+>Ta7Rw2%3D\u0026se=2026"
+keep: ?sv=2022-11-02\u0026sig=
+keep: \u0026se=2026"
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== escaped ampersand names
+source: constructed
+in: GET /x?page=2\u0026access_token=Zq8vLm3x<+>Ta7Rw2\u0026password=Kp4nXs9d<+>Qe2Lb6\u0026per_page=50
+keep: /x?page=2\u0026access_token=
+keep: \u0026password=
+keep: \u0026per_page=50
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== escaped ampersand escaped twice
+source: constructed
+in: /x?a=1\\u0026api_key=Zq8vLm3x<+>Ta7Rw2
+keep: /x?a=1\\u0026api_key=
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== escaped ampersand short sig
+source: constructed
+in: kill\u0026sig=TERM\u0026page=2
+keep: kill\u0026sig=TERM\u0026page=2
+
+=== escaped ampersand plain names
+source: constructed
+in: "next":"/jobs?page=2\u0026sort=name\u0026monkey=banana"
+keep: /jobs?page=2\u0026sort=name\u0026monkey=banana
+
+=== bracketed token
+source: constructed
+in: POST auth[token]=Zq8vLm3x<+>Ta7Rw2&page=2
+keep: auth[token]=
+keep: &page=2
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== bracketed quoted names
+source: constructed
+in: auth["token"]="Zq8vLm3x<+>Ta7Rw2" auth['password']=Kp4nXs9d<+>Qe2Lb6
+keep: auth["token"]="
+keep: auth['password']=
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== bracketed escaped quotes
+source: constructed
+in: auth[\"token\"]=Zq8vLm3x<+>Ta7Rw2
+keep: auth[\"token\"]=
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== bracketed nested and list
+source: constructed
+in: params[user][password]=Zq8vLm3x<+>Ta7Rw2&tokens[]=Kp4nXs9d<+>Qe2Lb6
+keep: params[user][password]=
+keep: &tokens[]=
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== bracketed name in a query
+source: constructed
+in: curl "https://x.test/l?user[login]=bob&user[password]=Zq8vLm3x<+>Ta7Rw2"
+keep: user[login]=bob&user[password]=
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== bracketed spaced assignment
+source: constructed
+in: env["API_TOKEN"] = "Zq8vLm3x<+>Ta7Rw2"
+keep: env["API_TOKEN"] = "
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== bracketed index
+source: constructed
+in: arr[index]=3 and items[0]=7
+keep: arr[index]=3 and items[0]=7
+
+=== bracketed plain last part
+source: constructed
+in: auth[enabled]=yes user[name]=bob secret[size]=10
+keep: auth[enabled]=yes user[name]=bob secret[size]=10
+
+=== bracketed code
+source: constructed
+in: headers["Authorization"] = token
+in: if auth["token"] == expected {
+in: m[key] = value
+keep: headers["Authorization"] = token
+keep: if auth["token"] == expected {
+keep: m[key] = value
+
+=== bracketed log prefix
+source: constructed
+in: app[auth]: 2 sessions opened
+in: secrets[key]: not found
+keep: app[auth]: 2 sessions opened
+keep: secrets[key]: not found
+
+=== redis password
+source: constructed
+in: redis-cli -h cache -a Zq8vLm3x<+>Ta7Rw2 ping
+keep: redis-cli -h cache -a
+keep:  ping
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis behind prompt and path
+source: constructed
+in: $ /usr/bin/redis-cli -h host -a Zq8vLm3x<+>Ta7Rw2 ping
+keep: $ /usr/bin/redis-cli -h host -a
+keep:  ping
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis glued password
+source: constructed
+in: redis-cli -aZq8vLm3x<+>Ta7Rw2 ping
+keep: redis-cli -a
+keep:  ping
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis quoted password
+source: constructed
+in: redis-cli -a 'Zq8vLm3x<+>Ta7Rw2' ping
+in: redis-cli -a "Kp4nXs9d<+>Qe2Lb6
+keep: redis-cli -a '
+keep: ' ping
+keep: redis-cli -a "
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== redis password at line end
+source: constructed
+in: kubectl exec redis-0 -- redis-cli -a Zq8vLm3x<+>Ta7Rw2
+keep: kubectl exec redis-0 -- redis-cli -a
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis in a shell string
+source: constructed
+in: docker exec r sh -c "redis-cli -a Zq8vLm3x<+>Ta7Rw2"
+keep: sh -c "redis-cli -a
+keep: "
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis exec form
+source: constructed
+in: ["redis-cli","-a","Zq8vLm3x<+>Ta7Rw2","ping"]
+keep: ["redis-cli","-a","
+keep: ","ping"]
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis continued line
+source: constructed
+in: redis-cli -h cache \
+in:   -a Zq8vLm3x<+>Ta7Rw2 ping
+keep:   -a
+keep:  ping
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis twice on a line
+source: constructed
+in: redis-cli -a Zq8vLm3x<+>Ta7Rw2 ping && redis-cli -a Kp4nXs9d<+>Qe2Lb6 info
+keep:  ping && redis-cli -a
+keep:  info
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== redis after another command
+source: constructed
+in: sleep 1;redis-cli -a Zq8vLm3x<+>Ta7Rw2 ping
+keep: sleep 1;redis-cli -a
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis password before semicolon
+source: constructed
+in: redis-cli -a Zq8vLm3x<+>Ta7Rw2; ls -a build
+keep: ; ls -a build
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis then other commands
+source: constructed
+in: redis-cli ping && ls -a dist
+in: redis-cli info | grep -a used_memory
+in: redis-cli ping; uname -a
+in: redis-cli ping||ps -a
+keep: redis-cli ping && ls -a dist
+keep: redis-cli info | grep -a used_memory
+keep: redis-cli ping; uname -a
+keep: redis-cli ping||ps -a
+
+=== dash a of other commands
+source: constructed
+in: grep -a pattern build.log
+in: ls -a cachedir
+in: docker ps -a --no-trunc
+keep: grep -a pattern build.log
+keep: ls -a cachedir
+keep: docker ps -a --no-trunc
+
+=== redis as an argument
+source: constructed
+in: grep redis-cli -a setup.log
+keep: grep redis-cli -a setup.log
+known: redis-cli as a word in the segment is enough
+
+=== redis variable and placeholder
+source: constructed
+in: redis-cli -a "$REDIS_PASSWORD" ping
+in: redis-cli -a PASSWORD ping
+keep: redis-cli -a "$REDIS_PASSWORD" ping
+keep: redis-cli -a PASSWORD ping
+
+=== redis warning
+source: constructed
+in: Warning: Using a password with '-a' or '-u' option on the command line interface may not be safe.
+keep: Warning: Using a password with '-a' or '-u' option on the command line interface may not be safe.
+
+=== stripe test keys
+source: constructed
+in: keys sk_test_<+>4eC39HqLyjWZpL7<+>9 and rk_test_<+>9aB8cD7eF6<+>gH5iJ4kL
+keep: keys
+keep:  and
+mask: sk_test_<+>4eC39HqLyjWZpL7<+>9
+mask: rk_test_<+>9aB8cD7eF6<+>gH5iJ4kL
+
+=== webhook secrets
+source: constructed
+in: verify with whsec_<+>7Gh2Jk9Lm4Np6Qr8 or whsec_<+>Ab3+Cd5/Ef7Gh9<+>Jk2Lm4=
+keep: verify with
+keep:  or
+mask: whsec_<+>7Gh2Jk9Lm4Np6Qr8
+mask: Ab3+Cd5/Ef7Gh9<+>Jk2Lm4=
+
+=== vault token
+source: constructed
+in: login with hvs.<+>CAESIJ2mF8aQ_x-9<+>LpR4tYb7 ok
+keep: login with
+keep:  ok
+mask: hvs.<+>CAESIJ2mF8aQ_x-9<+>LpR4tYb7
+mask: LpR4tYb7
+
+=== short vendor lookalikes
+source: constructed
+in: see sk_test_mode, rk_test_helper, whsec_missing and hvs.configuration
+keep: see sk_test_mode, rk_test_helper, whsec_missing and hvs.configuration
+
+=== capitals after a secret flag
+source: constructed
+in: usage: deploy --token TOKEN --password PASSWORD
+keep: usage: deploy --token TOKEN --password PASSWORD
+
+=== bracketed ruby symbol
+source: constructed
+in: options[:password]=Zq8vLm3x<+>Ta7Rw2
+keep: options[:password]=
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis password glued to the next command
+source: constructed
+in: redis-cli -a Zq8vLm3x<+>Ta7Rw2;ls -a build
+keep:  -a build
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis in find exec
+source: constructed
+in: find /data -name '*.rdb' -exec redis-cli -a Zq8vLm3x<+>Ta7Rw2 ping \;
+keep: find /data -name '*.rdb' -exec redis-cli -a
+keep: ping \;
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis in a substitution after rm
+source: constructed
+in: rm -f $(redis-cli -a Zq8vLm3x<+>Ta7Rw2 keys x)
+keep: rm -f $(redis-cli -a
+keep: keys x)
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis in a process substitution
+source: constructed
+in: grep -c role <(redis-cli -a Zq8vLm3x<+>Ta7Rw2 info)
+keep: grep -c role <(redis-cli -a
+keep: info)
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis in backticks after ls
+source: constructed
+in: ls `redis-cli -a Zq8vLm3x<+>Ta7Rw2 keys x`
+keep: ls `redis-cli -a
+keep: keys x`
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis in a container named find
+source: constructed
+in: docker exec find redis-cli -a Zq8vLm3x<+>Ta7Rw2 ping
+keep: docker exec find redis-cli -a
+keep: ping
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis quoted pipe
+source: constructed
+in: redis-cli --scan --pattern 'a|b' -a Zq8vLm3x<+>Ta7Rw2
+in: redis-cli --scan --pattern "a;b&&c" -a Kp4nXs9d<+>Qe2Lb6
+keep: --pattern 'a|b' -a
+keep: --pattern "a;b&&c" -a
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== redis pipe inside a substitution
+source: constructed
+in: redis-cli -h $(kubectl get svc r | awk '{print $1}') -a Zq8vLm3x<+>Ta7Rw2
+keep: | awk '{print $1}') -a
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis dash a inside a substitution
+source: constructed
+in: redis-cli -h $(ls -a hosts | head -1) ping
+keep: redis-cli -h $(ls -a hosts | head -1) ping
+
+=== redis behind a directory named man
+source: constructed
+in: docker run -v $PWD/man:/man redis redis-cli -a Zq8vLm3x<+>Ta7Rw2
+keep: -v $PWD/man:/man redis redis-cli -a
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis exec form glued
+source: constructed
+in: ["redis-cli","-aZq8vLm3x<+>Ta7Rw2"]
+keep: ["redis-cli","-a
+keep: "]
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== redis quoted glued
+source: constructed
+in: redis-cli "-aZq8vLm3x<+>Ta7Rw2" ping
+in: redis-cli '-aKp4nXs9d<+>Qe2Lb6' ping
+keep: redis-cli "-a
+keep: redis-cli '-a
+keep: ' ping
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== redis glued chain
+source: constructed
+in: redis-cli -a Zq8vLm3x<+>Ta7Rw2;redis-cli -a Kp4nXs9d<+>Qe2Lb6 ping
+keep: ping
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== redis glued chain and
+source: constructed
+in: redis-cli -a Zq8vLm3x<+>Ta7Rw2&&redis-cli -a Kp4nXs9d<+>Qe2Lb6 ping
+keep: ping
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== redis quoted value before the next command
+source: constructed
+in: redis-cli -a "Zq8vLm3x<+>Ta7Rw2";redis-cli -a Kp4nXs9d<+>Qe2Lb6 ping
+keep: redis-cli -a "
+keep: ";redis-cli -a
+keep: ping
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== redis other names
+source: constructed
+in: cmd=redis-cli -a Zq8vLm3x<+>Ta7Rw2
+in: redis-cli.exe -a Kp4nXs9d<+>Qe2Lb6
+in: C:\redis\redis-cli.exe -a Hn5tRb8c<+>Vy3Mj1
+keep: cmd=redis-cli -a
+keep: redis-cli.exe -a
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+mask: Hn5tRb8c<+>Vy3Mj1
+
+=== valkey and keydb
+source: constructed
+in: valkey-cli -a Zq8vLm3x<+>Ta7Rw2 ping
+in: /usr/bin/keydb-cli -aKp4nXs9d<+>Qe2Lb6 ping
+keep: valkey-cli -a
+keep: keydb-cli -a
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== numbered token list
+source: constructed
+in: TOKENS[0]=Zq8vLm3x<+>Ta7Rw2
+in: user[passwords][0]=Kp4nXs9d<+>Qe2Lb6
+keep: TOKENS[0]=
+keep: user[passwords][0]=
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== vendor key with a tail
+source: constructed
+in: key sk_test_<+>4eC39HqLyjWZpL7<+>9_Xy7Qm2<+>Rt5 end
+keep: key
+keep:  end
+mask: sk_test_<+>4eC39HqLyjWZpL7<+>9
+mask: Xy7Qm2<+>Rt5
+
+=== vendor webhook key with a tail
+source: constructed
+in: key whsec_<+>7Gh2Jk9Lm4Np6Qr8-Xy7Qm2<+>Rt5 end
+keep: key
+keep:  end
+mask: Xy7Qm2<+>Rt5
+
+=== subscript code
+source: constructed
+in: counts[key] = 0
+in: self.cache[key] = new_value
+in: self.entries[key] = Entry::Occupied(val)
+in: original[key] = in_dict[key]
+in: x[token] = tok2
+keep: counts[key] = 0
+keep: self.cache[key] = new_value
+keep: self.entries[key] = Entry::Occupied(val)
+keep: original[key] = in_dict[key]
+keep: x[token] = tok2
+
+=== spaced subscript with a secret
+source: constructed
+in: m["DB_PASSWORD"] = hun<+>ter2
+in: x[token] = "Zq8vLm3x<+>Ta7Rw2"
+in: x[token]=Kp4nXs9d<+>Qe2Lb6
+keep: m["DB_PASSWORD"] =
+keep: x[token] = "
+keep: x[token]=
+mask: hun<+>ter2
+mask: Zq8vLm3x<+>Ta7Rw2
+mask: Kp4nXs9d<+>Qe2Lb6
+
+=== bearer concatenation
+source: constructed
+in: "Bearer "+accessToken
+in: "Bearer "+cfg.AccessToken
+in: 'Bearer '+apiToken1
+in: 'Bearer '.API_TOKEN1
+in: "Bearer "..accessToken1
+keep: "Bearer "+accessToken
+keep: "Bearer "+cfg.AccessToken
+keep: 'Bearer '+apiToken1
+keep: 'Bearer '.API_TOKEN1
+keep: "Bearer "..accessToken1
+
+=== escaped ampersand after the first parameter
+source: constructed
+in: /x?access_token=Zq8vLm3x<+>Ta7Rw2\u0026page=2\u0026sort=name
+keep: /x?access_token=
+keep: \u0026page=2\u0026sort=name
+mask: Zq8vLm3x<+>Ta7Rw2
+
+=== escaped ampersand after a plain ampersand
+source: constructed
+in: /x?a=1&password=Zq8vLm3x<+>Ta7Rw2\u0026page=2
+keep: /x?a=1&password=
+keep: \u0026page=2
+mask: Zq8vLm3x<+>Ta7Rw2

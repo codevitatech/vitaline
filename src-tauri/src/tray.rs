@@ -141,7 +141,7 @@ fn switch_mode(app: &AppHandle) {
 
     // Emitted for the settings window, whose mode radio would otherwise show
     // a value that's no longer true.
-    let _ = app.emit(crate::commands::CONFIG_EVENT, config);
+    crate::commands::emit_config(app, &config);
     widget::apply_mode(app);
 }
 

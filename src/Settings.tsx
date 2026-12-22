@@ -21,6 +21,14 @@ import type {
 } from "./types";
 import { Wordmark } from "./components/Wordmark";
 
+/** For fields that hold an address, a path or a name: macOS autocorrect would
+ *  turn the branch `main` into `Main`. */
+const VERBATIM = {
+  autoCorrect: "off",
+  autoCapitalize: "off",
+  spellCheck: false,
+} as const;
+
 /** Fills the AI tool field; one argument per entry. */
 const AI_EXAMPLES: { name: string; command: string[] }[] = [
   { name: "claude", command: ["claude", "--permission-mode", "plan", "{prompt}"] },
@@ -336,6 +344,7 @@ export function Settings() {
           <span>Server address</span>
           <input
             type="url"
+            {...VERBATIM}
             value={config.gitlabUrl}
             placeholder="https://gitlab.com"
             onChange={(e) => patch({ gitlabUrl: e.target.value })}
@@ -367,6 +376,7 @@ export function Settings() {
           <span>API address</span>
           <input
             type="url"
+            {...VERBATIM}
             value={config.githubUrl}
             placeholder="https://api.github.com"
             onChange={(e) => patch({ githubUrl: e.target.value })}
@@ -399,6 +409,7 @@ export function Settings() {
           <span>Organization address</span>
           <input
             type="url"
+            {...VERBATIM}
             value={config.azureOrgUrl}
             placeholder="https://dev.azure.com/organization"
             onChange={(e) => patch({ azureOrgUrl: e.target.value })}
@@ -459,6 +470,7 @@ export function Settings() {
                 </td>
                 <td>
                   <input
+                    {...VERBATIM}
                     value={p.id}
                     placeholder={ID_PLACEHOLDERS[p.provider]}
                     onChange={(e) => patchProject(i, { id: e.target.value })}
@@ -466,6 +478,7 @@ export function Settings() {
                 </td>
                 <td>
                   <input
+                    {...VERBATIM}
                     value={p.gitRef ?? ""}
                     placeholder="main"
                     onChange={(e) =>
@@ -830,7 +843,7 @@ export function Settings() {
               <textarea
                 className="mono"
                 rows={5}
-                spellCheck={false}
+                {...VERBATIM}
                 value={config.labs.aiCommand.join("\n")}
                 onChange={(e) =>
                   patchLabs({ aiCommand: e.target.value.split("\n") })
@@ -886,6 +899,7 @@ export function Settings() {
               <>
               <input
                 type="text"
+                {...VERBATIM}
                 placeholder="Folder path"
                 value={config.labs.aiWorkdir.path}
                 onChange={(e) =>

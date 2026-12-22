@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.1
+
+Fixed:
+
+- An open job log stays open when a refresh fails or a newer pipeline arrives.
+  **Ask AI** works only for the latest pipeline, so it is then disabled and the
+  log says why.
+- On macOS, autocorrect no longer changes what you type in the address, project,
+  branch and AI tool fields of the settings (`main` became `Main`, and the
+  pipeline was not found).
+- On macOS the hidden notch no longer reacts to the cursor in the background.
+
+Security:
+
+- API keys typed into the AI tool command are masked in the command that the
+  prompt preview shows. Keys on their own, or inside a script or a URL, can
+  still be visible.
+- More rare forms of secrets are masked in the AI prompt. Still read it before
+  you share it.
+- Rust packages with known security advisories are updated.
+- Each window gets only the permissions and settings it uses.
+
 ## 0.3.0
 
 New:

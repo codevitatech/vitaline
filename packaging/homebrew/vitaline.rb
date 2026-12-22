@@ -9,8 +9,8 @@
 # the official tap (deadline September 2026). Unless the app is signed with
 # an Apple Developer ID, our own tap is the only viable path.
 cask "vitaline" do
-  version "0.2.1"
-  sha256 "c28ef20e54faaa90111c2ff66672c4a7df0e235801e56a89db3a85ace11e7295"
+  version "0.3.0"
+  sha256 "c6c1425421c0bdfd5481802ab2c26a8370e4069dfd490117f5cb9b69be0b865a"
 
   url "https://github.com/codevitatech/vitaline/releases/download/v#{version}/Vitaline_#{version}_universal.dmg"
   name "Vitaline"

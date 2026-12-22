@@ -99,12 +99,12 @@ impl VariableMasker<'_> {
         let Some(k) = parse_credential_key(b, i) else {
             return next_scan_position(b, i);
         };
-        if !k.walrus
-            && (k.name.eq_ignore_ascii_case(b"name") || k.name.eq_ignore_ascii_case(b"key"))
-        {
+        // `map[key]` and `h[value]` are not the name and value of a pair.
+        let plain = !k.walrus && !k.bracketed;
+        if plain && (k.name.eq_ignore_ascii_case(b"name") || k.name.eq_ignore_ascii_case(b"key")) {
             self.start_pair(&k);
         }
-        let paired = k.name.eq_ignore_ascii_case(b"value") && !k.walrus && self.in_pair(&k);
+        let paired = plain && k.name.eq_ignore_ascii_case(b"value") && self.in_pair(&k);
         // `Uid=sa;Pwd=x;`: in a connection string `Pwd` alone is a password.
         let connection = k.name.eq_ignore_ascii_case(b"pwd")
             && b[..k.start].iter().rfind(|&&c| !is_blank(c)) == Some(&b';');
@@ -123,7 +123,7 @@ impl VariableMasker<'_> {
         if let Some(next) = self.unclosed_quote(&k) {
             return next;
         }
-        let value_end = credential_value_end(b, k.value_start);
+        let value_end = value_end(b, k.value_start, k.in_query);
         if value_end <= k.value_start
             || !is_literal_value(b, k.value_start, value_end, k.walrus || paired)
         {

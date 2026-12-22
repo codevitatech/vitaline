@@ -53,9 +53,9 @@ pub struct ValidCommand {
 }
 
 // The lists below are a guardrail, not a security boundary: a wrapper such as
-// `sh -c` gets past any list. The hand-off shows the user the exact command
-// before it runs. Names are compared after `normalize`, so `--approval-mode`,
-// `--approvalMode` and `--approval_mode` are one flag.
+// `sh -c` gets past any list. The hand-off shows the user the whole command,
+// with keys masked, before it runs. Names are compared after `normalize`, so
+// `--approval-mode`, `--approvalMode` and `--approval_mode` are one flag.
 
 /// Flags that let the tool act without asking, refused in any form
 /// (`--yolo`, `--yolo=true`).

@@ -8,11 +8,21 @@ interface Props {
   /** Azure's log endpoint needs the build id; the other providers ignore it. */
   pipelineId: number;
   job: JobInfo;
+  /** The project has a newer pipeline than the one this log belongs to. */
+  outdated: boolean;
   onClose: () => void;
 }
 
+const OUTDATED = "A newer pipeline has arrived";
+
 /** Shows the tail of the job log inside the notch. */
-export function TraceModal({ projectId, pipelineId, job, onClose }: Props) {
+export function TraceModal({
+  projectId,
+  pipelineId,
+  job,
+  outdated,
+  onClose,
+}: Props) {
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [aiHelp, setAiHelp] = useState(false);
@@ -65,15 +75,29 @@ export function TraceModal({ projectId, pipelineId, job, onClose }: Props) {
     );
   }
 
+  const canAsk = job.status === "failed" && aiHelp;
+  const sayWhy = canAsk && outdated;
+
   return (
     <div className="trace">
-      <div className="trace__head">
+      <div className={sayWhy ? "trace__head trace__head--why" : "trace__head"}>
         <strong>{job.name}</strong>
         <span className="trace__stage">{job.stage}</span>
-        {job.status === "failed" && aiHelp && (
+        {sayWhy && (
+          // Not only a tooltip: those do not show in the notch on macOS.
+          <span className="trace__why">{OUTDATED}</span>
+        )}
+        {canAsk && (
           <button
             type="button"
             className="trace__ask"
+            // Rust refuses a prompt for an older pipeline, so say so up front.
+            disabled={outdated}
+            title={
+              outdated
+                ? `${OUTDATED}. Ask AI works only for the latest one.`
+                : undefined
+            }
             aria-label="Ask AI about this failed job"
             onClick={() => setPreview(true)}
           >
@@ -96,7 +120,7 @@ export function TraceModal({ projectId, pipelineId, job, onClose }: Props) {
         )}
         <button
           type="button"
-          className={job.status === "failed" && aiHelp ? undefined : "trace__close"}
+          className={canAsk ? undefined : "trace__close"}
           onClick={onClose}
         >
           Close

@@ -1,19 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Core permissions the notch, widget and settings windows need. App commands are granted per window in notch.json, widget.json and settings.json. The webview has no network permission, since GitLab requests are made on the Rust side.",
+  "description": "The only core permissions the notch, widget and settings windows need: `listen` and unlisten on events. The frontend never emits. No window commands; the widget's two drag permissions are in widget.json. App commands are granted per window in notch.json, widget.json and settings.json. The webview has no network permission, since GitLab requests are made on the Rust side.",
   "windows": [
     "notch",
     "widget",
     "settings"
   ],
   "permissions": [
-    "core:default",
-    "core:event:default",
-    "core:window:allow-set-size",
-    "core:window:allow-set-position",
-    "core:window:allow-show",
-    "core:window:allow-hide",
-    "core:window:allow-set-focus"
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
   ]
 }

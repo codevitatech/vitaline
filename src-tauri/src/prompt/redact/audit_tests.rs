@@ -707,6 +707,46 @@ fn audit_rules_are_linear() {
         ("sig", r("&sig=a", kib / 6)),
         ("vendor", r("AIza-hf_-sk_live_-", kib / 18)),
         ("unclosed quote", r("PASSWORD=\"a ", kib / 12)),
+        ("bearer quote", r("bearer \"", kib / 8)),
+        ("bearer backslashes", format!("bearer {}", r("\\", kib))),
+        ("escaped amp", r("\\u0026token=a", kib / 13)),
+        ("escaped amp empty", r("\\u0026token=", kib / 12)),
+        ("escaped amp sig", r("\\u0026sig=a", kib / 11)),
+        ("bracket open", r("a[", kib / 2)),
+        ("bracket run", format!("a{}", r("[b]", kib / 3))),
+        ("bracket keys", r("a[token]=x;", kib / 11)),
+        ("bracket spaced", r("a[token] = x\\;", kib / 14)),
+        ("bracket quotes", format!("a[{}", r("\"", kib))),
+        ("redis parens", format!("redis-cli {}", r("$( ", kib / 3))),
+        (
+            "redis parens glued",
+            format!("redis-cli {}", r("$(", kib / 2)),
+        ),
+        (
+            "redis quote pairs",
+            format!("redis-cli {}", r("'\"", kib / 2)),
+        ),
+        (
+            "redis odd quote",
+            format!("redis-cli '{}", r("\"a", kib / 2)),
+        ),
+        (
+            "redis quoted glued",
+            format!("redis-cli {}", r("\"-ax ", kib / 6)),
+        ),
+        ("redis separators", r("x;redis-cli|", kib / 12)),
+        (
+            "vendor tail",
+            format!("sk_test_{}", r("a_-sk_test_", kib / 11)),
+        ),
+        ("bearer concat", r("\"Bearer \"+x ", kib / 12)),
+        ("numbered brackets", format!("a{}", r("[0]", kib / 3))),
+        ("escaped amp query", r("?token=a\\u0026", kib / 14)),
+        ("redis flags", format!("redis-cli {}", r("-a ", kib / 3))),
+        ("redis glued", format!("redis-cli {}", r("-a\"x ", kib / 5))),
+        ("redis words", r("redis-cli;", kib / 10)),
+        ("redis path", format!("{}redis-cli -a x", r("/", kib))),
+        ("new vendors", r("whsec_-hvs.-sk_test_-rk_test_-", kib / 30)),
     ];
     let fastest = |s: &str| {
         (0..3)

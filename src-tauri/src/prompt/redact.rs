@@ -179,21 +179,27 @@ fn find_token(b: &[u8], from: usize) -> Option<(usize, usize)> {
 }
 
 /// Vendor tokens too short or too plain for the encoded-run rule: prefix, the
-/// least and most characters after it, and whether `_` and `-` belong to them.
-const VENDOR_TOKENS: [(&[u8], usize, usize, bool); 5] = [
-    (b"AIza", 35, 35, true),
-    (b"dckr_pat_", 20, usize::MAX, true),
-    (b"sk_live_", 16, usize::MAX, false),
-    (b"rk_live_", 16, usize::MAX, false),
-    (b"hf_", 30, usize::MAX, false),
+/// least and most characters after it, and the other bytes that belong to them
+/// besides letters and digits.
+const VENDOR_TOKENS: [(&[u8], usize, usize, &[u8]); 9] = [
+    (b"AIza", 35, 35, b"_-"),
+    (b"dckr_pat_", 20, usize::MAX, b"_-"),
+    (b"sk_live_", 16, usize::MAX, b""),
+    (b"rk_live_", 16, usize::MAX, b""),
+    (b"sk_test_", 16, usize::MAX, b""),
+    (b"rk_test_", 16, usize::MAX, b""),
+    // A webhook signing secret may be base64.
+    (b"whsec_", 16, usize::MAX, b"+/="),
+    (b"hvs.", 20, usize::MAX, b"_-"),
+    (b"hf_", 30, usize::MAX, b""),
 ];
 
 fn find_vendor_token(b: &[u8], from: usize) -> Option<(usize, usize)> {
     for i in from..b.len() {
-        if !matches!(b[i], b'A' | b'd' | b's' | b'r' | b'h') || !boundary_before(b, i) {
+        if !matches!(b[i], b'A' | b'd' | b's' | b'r' | b'h' | b'w') || !boundary_before(b, i) {
             continue;
         }
-        for (prefix, min, max, joined) in VENDOR_TOKENS {
+        for (prefix, min, max, extra) in VENDOR_TOKENS {
             if !b[i..].starts_with(prefix) {
                 continue;
             }
@@ -202,10 +208,15 @@ fn find_vendor_token(b: &[u8], from: usize) -> Option<(usize, usize)> {
                 .iter()
                 // Bounded, or `AIza-AIza-...` would rescan the run at each one.
                 .take(max.saturating_add(1))
-                .take_while(|&&c| c.is_ascii_alphanumeric() || (joined && matches!(c, b'_' | b'-')))
+                .take_while(|&&c| c.is_ascii_alphanumeric() || extra.contains(&c))
                 .count();
             if (min..=max).contains(&len) {
-                return Some((i, body + len));
+                // `sk_test_<key>_<more>`: no tail stays in clear.
+                let mut end = body + len;
+                while end < b.len() && is_encoded_byte(b[end]) {
+                    end += 1;
+                }
+                return Some((i, end));
             }
         }
     }
@@ -219,7 +230,10 @@ const MIN_SIGNATURE: usize = 16;
 /// included.
 fn find_sas_signature(b: &[u8], from: usize) -> Option<(usize, usize)> {
     for i in from.max(1)..b.len() {
-        if b[i] != b's' || !b[i..].starts_with(b"sig=") || !matches!(b[i - 1], b'?' | b'&' | b';') {
+        if b[i] != b's'
+            || !b[i..].starts_with(b"sig=")
+            || !(matches!(b[i - 1], b'?' | b'&' | b';') || follows_escaped_ampersand(b, i))
+        {
             continue;
         }
         let start = i + 4;
@@ -232,6 +246,15 @@ fn find_sas_signature(b: &[u8], from: usize) -> Option<(usize, usize)> {
         }
     }
     None
+}
+
+/// `&` as JSON writes it inside a string: `\u0026`.
+fn is_escaped_ampersand(s: &[u8]) -> bool {
+    matches!(s, [b'\\', b'u', b'0', b'0', b'2', b'6', ..])
+}
+
+fn follows_escaped_ampersand(b: &[u8], i: usize) -> bool {
+    i >= 6 && is_escaped_ampersand(&b[i - 6..])
 }
 
 // ------------------------------------------------------------ private keys
@@ -826,6 +849,10 @@ struct CredKey<'a> {
     name: &'a [u8],
     /// A `:=` declaration.
     walrus: bool,
+    /// The name had `[...]` after it.
+    bracketed: bool,
+    /// The key is a query parameter: an escaped `&` ends its value.
+    in_query: bool,
 }
 
 /// Parses `key<sep>value` at `start`. `walrus` marks a `:=` declaration, whose
@@ -833,16 +860,27 @@ struct CredKey<'a> {
 fn parse_credential_key(b: &[u8], start: usize) -> Option<CredKey<'_>> {
     // `?` and `#` open a URL's first parameter. They are not boundaries of a
     // value, or a password holding one would be cut there.
-    let parameter = start > 0 && matches!(b[start - 1], b'?' | b'#');
+    let escaped_query = follows_escaped_ampersand(b, start);
+    let parameter = escaped_query || start > 0 && matches!(b[start - 1], b'?' | b'#');
     if start > 0 && !parameter && !is_credential_boundary(b[start - 1]) {
         return None;
     }
-    let (key_start, key_end) = parse_key_after_prefix(b, skip_key_prefix(b, start))?;
-    let name = b[key_start..key_end].trim_ascii_by(|c| c == b'"' || c == b'\'');
+    let (key_start, mut key_end) = parse_key_after_prefix(b, skip_key_prefix(b, start))?;
+    let mut name = b[key_start..key_end].trim_ascii_by(|c| c == b'"' || c == b'\'');
     let quoted = key_start > 0
         && is_quote(b[key_start - 1])
         && key_end < b.len()
         && b[key_end - 1] == b[key_start - 1];
+    // `auth[token]` is judged by the last part in brackets.
+    let brackets = bracket_parts(b, key_end);
+    let mut bare_subscript = true;
+    if let Some(brackets) = &brackets {
+        key_end = brackets.end;
+        if let Some((part, quoted)) = brackets.part {
+            name = part;
+            bare_subscript = !quoted;
+        }
+    }
     let i = skip_spaces(b, key_end);
     if i >= b.len() || !(b[i] == b'=' || b[i] == b':') {
         return None;
@@ -857,7 +895,14 @@ fn parse_credential_key(b: &[u8], start: usize) -> Option<CredKey<'_>> {
         value_start: 0,
         name,
         walrus: false,
+        bracketed: brackets.is_some(),
+        // Only right after the mark: `x && PASSWORD=a` is not a query.
+        in_query: escaped_query
+            || key_start == start && start > 0 && matches!(b[start - 1], b'?' | b'&'),
     };
+    if key.bracketed {
+        return bracketed_key(b, key, i, bare_subscript);
+    }
     match (b[i], next) {
         (b'=', b'=') => return None,
         (b':', b'=') => {
@@ -870,6 +915,75 @@ fn parse_credential_key(b: &[u8], start: usize) -> Option<CredKey<'_>> {
     key.value_start = skip_spaces(b, i + 1);
     if name.contains(&b'.') && !quoted {
         return dotted_key(b, key, i);
+    }
+    Some(key)
+}
+
+/// Longest run of bracketed parts after a name; it bounds the look-ahead.
+const MAX_BRACKETS: usize = 128;
+
+/// The `[...]` parts after a name.
+struct Brackets<'a> {
+    /// The position after the last `]`.
+    end: usize,
+    /// The last part that is neither empty nor a number, and whether it is
+    /// written in quotes.
+    part: Option<(&'a [u8], bool)>,
+}
+
+/// `[token]`, `[user][password]` or `["token"]` (quotes escaped or not) at `at`.
+fn bracket_parts(b: &[u8], at: usize) -> Option<Brackets<'_>> {
+    let limit = b.len().min(at + MAX_BRACKETS);
+    let skip = |mut i: usize, part: fn(u8) -> bool| {
+        while i < limit && part(b[i]) {
+            i += 1;
+        }
+        i
+    };
+    // `:` for a Ruby symbol, `options[:secret]`.
+    let wrapping = |c: u8| c == b'\\' || c == b':' || is_quote(c);
+    let (mut i, mut last) = (at, None);
+    while i < limit && b[i] == b'[' {
+        let start = skip(i + 1, wrapping);
+        let end = skip(start, |c| is_identifier_byte(c) || c == b'.');
+        let close = skip(end, wrapping);
+        if close >= limit || b[close] != b']' {
+            return None;
+        }
+        // `tokens[]` and `tokens[0]` are judged by what precedes.
+        if !b[start..end].iter().all(u8::is_ascii_digit) {
+            last = Some((&b[start..end], b[i + 1..start].iter().any(|&c| is_quote(c))));
+        }
+        i = close + 1;
+    }
+    (i > at).then_some(Brackets { end: i, part: last })
+}
+
+/// The rule for a bracketed key: only `=`, since `app[auth]: text` is a log
+/// prefix. Written with spaces it is also code. There, with a bare subscript
+/// (`counts[key] = total`) only a quoted value counts; with a quoted one
+/// (`m["token"] = x`) a value of letters only is a variable, and a field access
+/// or a call is code. The separator is at `b[sep]`.
+fn bracketed_key<'a>(
+    b: &[u8],
+    mut key: CredKey<'a>,
+    sep: usize,
+    bare_subscript: bool,
+) -> Option<CredKey<'a>> {
+    if b[sep] != b'=' || matches!(b.get(sep + 1), Some(b'=' | b'>')) {
+        return None;
+    }
+    key.value_start = skip_spaces(b, sep + 1);
+    let spaced = sep != key.end || key.value_start != sep + 1;
+    if spaced && b.get(key.value_start).is_some_and(|&c| !is_quote(c)) {
+        if bare_subscript {
+            return None;
+        }
+        let value = &b[key.value_start..credential_value_end(b, key.value_start)];
+        if value.iter().all(u8::is_ascii_alphabetic) {
+            return None;
+        }
+        key.walrus = true;
     }
     Some(key)
 }
@@ -992,6 +1106,12 @@ fn parse_key_after_prefix(b: &[u8], start: usize) -> Option<(usize, usize)> {
 }
 
 fn credential_value_end(b: &[u8], start: usize) -> usize {
+    value_end(b, start, false)
+}
+
+/// `credential_value_end`, and with `in_query` an escaped `&` also ends a bare
+/// value, as the next parameter starts there.
+fn value_end(b: &[u8], start: usize, in_query: bool) -> usize {
     if start >= b.len() {
         return start;
     }
@@ -1011,7 +1131,7 @@ fn credential_value_end(b: &[u8], start: usize) -> usize {
             end += 2; // an escaped separator (a\,b) belongs to the value
             continue;
         }
-        if is_credential_boundary(b[end]) {
+        if is_credential_boundary(b[end]) || in_query && is_escaped_ampersand(&b[end..]) {
             return end;
         }
         end += 1;

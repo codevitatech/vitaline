@@ -424,6 +424,31 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// The settings as the window `label` may see them: whole for the settings
+    /// window; for any other window only what the notch and the widget use,
+    /// over the defaults. An allow list, so that a new setting is held back
+    /// until a surface needs it. A copy for a webview only, never to be saved.
+    ///
+    /// The AI command, which may hold a key the user typed, and the folder it
+    /// runs in are held back too. The failure preview (`with_handoff` in
+    /// `commands.rs`) still shows the notch and the widget the command, with
+    /// keys masked, and the folder: the user must see what will run.
+    pub fn for_window(&self, label: &str) -> AppConfig {
+        if label == crate::notch::SETTINGS_LABEL {
+            return self.clone();
+        }
+        AppConfig {
+            notch_width: self.notch_width,
+            widget: self.widget,
+            display_mode: self.display_mode,
+            labs: LabsConfig {
+                ai_help: self.labs.ai_help,
+                ..LabsConfig::default()
+            },
+            ..AppConfig::default()
+        }
+    }
+
     /// Clamps user-supplied values to sane ranges.
     pub fn sanitized(mut self) -> Self {
         self.gitlab_url = self.gitlab_url.trim().trim_end_matches('/').to_string();
@@ -666,6 +691,62 @@ mod tests {
         assert_eq!(back.labs, config.labs);
         let temp = serde_json::to_value(LabsConfig::default()).unwrap();
         assert_eq!(temp["aiWorkdir"], serde_json::json!({"kind": "temp"}));
+    }
+
+    #[test]
+    fn the_notch_and_the_widget_get_only_the_settings_they_use() {
+        // Every field away from its default, and no `..`: a new field does not
+        // compile until it is set here.
+        let config = AppConfig {
+            gitlab_url: "https://gitlab.example.com".into(),
+            github_url: "https://github.example.com".into(),
+            azure_org_url: "https://dev.azure.com/org".into(),
+            watched: vec![serde_json::from_value(serde_json::json!({"id": "1"})).unwrap()],
+            poll_seconds: 99,
+            notify_on_failure: false,
+            notify_on_recovery: false,
+            start_collapsed: false,
+            show_on_all_spaces: false,
+            top_offset: 5,
+            horizontal_offset: 7,
+            notch_width: default_notch_width() + 10,
+            watch_merge_requests: false,
+            notify_on_new_merge_request: false,
+            notify_only_watched_branch_mr: false,
+            display_mode: DisplayMode::Widget,
+            widget: WidgetConfig {
+                opacity: 0.5,
+                ..WidgetConfig::default()
+            },
+            labs: LabsConfig {
+                ai_help: true,
+                ai_command: vec!["claude".into(), "{prompt}".into()],
+                ai_workdir: AiWorkdir::Folder {
+                    path: "/work".into(),
+                },
+            },
+        };
+        let all = serde_json::to_value(&config).unwrap();
+        let defaults = serde_json::to_value(AppConfig::default()).unwrap();
+        for (name, value) in all.as_object().unwrap() {
+            assert_ne!(value, &defaults[name], "{name} is at its default");
+        }
+        assert_eq!(
+            serde_json::to_value(config.for_window("settings")).unwrap(),
+            all
+        );
+
+        let mut expected = defaults;
+        for name in ["notchWidth", "widget", "displayMode"] {
+            expected[name] = all[name].clone();
+        }
+        expected["labs"]["aiHelp"] = all["labs"]["aiHelp"].clone();
+        for label in ["notch", "widget", "anything-else", ""] {
+            let copy = serde_json::to_value(config.for_window(label)).unwrap();
+            assert_eq!(copy, expected, "{label}");
+        }
+        // The original is untouched: it is what gets saved.
+        assert_eq!(serde_json::to_value(&config).unwrap(), all);
     }
 
     #[test]

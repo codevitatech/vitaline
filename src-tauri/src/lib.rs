@@ -138,6 +138,7 @@ pub fn run() {
                 #[cfg(target_os = "macos")]
                 if display_mode == DisplayMode::Notch {
                     let _ = window.show();
+                    notch::NOTCH_SHOWN.store(true, std::sync::atomic::Ordering::Release);
                 }
             }
 

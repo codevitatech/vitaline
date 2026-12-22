@@ -3,7 +3,7 @@
 //! All of them return the error as a `String`; on the JS side `errorText()`
 //! shows it directly.
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use crate::http_limit::Trace;
 use crate::model::{self, AppConfig, DisplayMode, ProviderKind, Snapshot, TokenState, TokenStates};
@@ -84,9 +84,20 @@ pub async fn validate_ai_command(
         .map_err(|e| e.to_string())
 }
 
+/// Tells the windows that the settings changed. What is sent is the notch's
+/// copy, the allow list of `AppConfig::for_window`, to every window, the
+/// settings window included: the frontend listens without a target, and such a
+/// listener gets every event whatever window it is addressed to, so a whole copy
+/// sent to the settings window alone would reach the others too. The settings
+/// window takes only the display mode from this event and reads the rest with
+/// `get_config`.
+pub fn emit_config<R: Runtime>(app: &AppHandle<R>, config: &AppConfig) {
+    let _ = app.emit(CONFIG_EVENT, config.for_window(notch::LABEL));
+}
+
 #[tauri::command]
-pub fn get_config(state: State<'_, AppState>) -> AppConfig {
-    state.config.read().clone()
+pub fn get_config(window: tauri::WebviewWindow, state: State<'_, AppState>) -> AppConfig {
+    state.config.read().for_window(window.label())
 }
 
 #[tauri::command]
@@ -145,7 +156,7 @@ pub async fn save_config(
         widget::refresh_from_config(&app);
     }
 
-    let _ = app.emit(CONFIG_EVENT, &clean);
+    emit_config(&app, &clean);
     app.state::<AppState>().wake();
     crate::log::line("save_config finished");
     Ok(clean)
@@ -372,7 +383,8 @@ pub struct HandoffInfo {
     /// Names this preview; `ask_ai` sends it back.
     launch_id: u64,
     tool_name: String,
-    /// The program and arguments on one escaped line, `{prompt}` as typed.
+    /// The program and arguments on one escaped line, `{prompt}` as typed and
+    /// plain keys masked (`handoff::display_command`).
     command: String,
     /// The user's folder; `None` for a new empty one.
     workdir: Option<String>,
@@ -442,11 +454,13 @@ fn prompt_input(
         .iter()
         .find(|p| p.project.id == project_id)
         .ok_or_else(|| format!("Project isn't in the watched list: {project_id}"))?;
-    let pipeline = project
-        .pipeline
-        .as_ref()
-        .filter(|p| p.id == pipeline_id)
-        .ok_or("The pipeline is no longer the latest one")?;
+    // A failed poll has no pipeline; the log view stays open through it.
+    let pipeline = project.pipeline.as_ref().ok_or(
+        "The pipeline could not be read in the last refresh; try again after the next one",
+    )?;
+    if pipeline.id != pipeline_id {
+        return Err("The pipeline is no longer the latest one".to_string());
+    }
     let job = pipeline
         .stages
         .iter()
@@ -703,7 +717,8 @@ pub async fn ask_ai(
             .ok_or(HANDOFF_CHANGED)?
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let command = aicmd::validate(&labs.ai_command).map_err(|e| e.to_string())?;
+        // Not the error's text: it can quote the command as typed.
+        let command = aicmd::validate(&labs.ai_command).map_err(|_| HANDOFF_CHANGED.to_string())?;
         if command != shown.command || labs.ai_workdir != shown.workdir {
             return Err(HANDOFF_CHANGED.to_string());
         }
@@ -830,7 +845,7 @@ pub async fn set_display_mode(app: AppHandle, mode: String) -> Result<(), String
     let config = app.state::<AppState>().config.read().clone();
     config::save(&app, &config).map_err(|e| fail("Display mode could not be saved", e))?;
     widget::apply_mode(&app);
-    let _ = app.emit(CONFIG_EVENT, config);
+    emit_config(&app, &config);
     Ok(())
 }
 
@@ -909,6 +924,36 @@ pub fn quit_app(app: AppHandle) {
 mod tests {
     use super::*;
     use crate::aicmd::ValidCommand;
+
+    #[test]
+    fn the_config_event_never_carries_the_ai_command() {
+        use std::sync::{Arc, Mutex};
+        use tauri::Listener;
+
+        let app = tauri::test::mock_app();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = seen.clone();
+        // Registered like the frontend's `listen` without a target (`Any`),
+        // which receives every event whatever it is addressed to.
+        app.listen_any(CONFIG_EVENT, move |event| {
+            sink.lock().unwrap().push(event.payload().to_string());
+        });
+        let mut config = AppConfig::default();
+        config.labs.ai_command = vec!["claude".into(), "--api-key=typed-by-the-user".into()];
+        config.labs.ai_workdir = model::AiWorkdir::Folder {
+            path: "/home/me/private".into(),
+        };
+        config.gitlab_url = "https://gitlab.internal.example".into();
+
+        emit_config(app.handle(), &config);
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        let sent: AppConfig = serde_json::from_str(&seen[0]).unwrap();
+        assert!(sent.labs.ai_command.is_empty());
+        assert_eq!(sent.labs.ai_workdir, model::AiWorkdir::default());
+        assert_eq!(sent.gitlab_url, AppConfig::default().gitlab_url);
+    }
 
     #[test]
     fn the_log_view_shows_at_most_200_lines_under_the_marker_of_a_capped_log() {
@@ -1049,7 +1094,15 @@ mod tests {
     fn a_prompt_input_needs_the_current_failed_job() {
         let snap = snapshot_with("failed");
         assert!(prompt_input(&snap, "other", 7, 1, String::new()).is_err());
-        assert!(prompt_input(&snap, "42", 8, 1, String::new()).is_err());
+        let refusal = |s: &Snapshot, pipeline| {
+            prompt_input(s, "42", pipeline, 1, String::new())
+                .err()
+                .unwrap_or_default()
+        };
+        assert!(refusal(&snap, 8).contains("no longer the latest"));
+        let mut failed_poll = snapshot_with("failed");
+        failed_poll.projects[0].pipeline = None;
+        assert!(refusal(&failed_poll, 7).contains("could not be read"));
         assert!(prompt_input(&snap, "42", 7, 9, String::new()).is_err());
         assert!(prompt_input(&snap, "42", 7, 2, String::new()).is_err());
         assert!(prompt_input(&snapshot_with("running"), "42", 7, 1, String::new()).is_err());

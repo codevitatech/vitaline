@@ -111,12 +111,17 @@ fn request(cmd: &str) -> InvokeRequest {
     }
 }
 
-#[test]
-fn each_window_may_call_only_its_own_commands() {
-    let app = mock_builder()
+/// `generate_context!` may appear only once in a binary.
+fn app() -> tauri::App<tauri::test::MockRuntime> {
+    mock_builder()
         .invoke_handler(handler())
         .build(tauri::generate_context!())
-        .expect("failed to build the app");
+        .expect("failed to build the app")
+}
+
+#[test]
+fn each_window_may_call_only_its_own_commands() {
+    let app = app();
 
     for label in ["notch", "widget", "settings"] {
         let window = WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
@@ -194,4 +199,234 @@ fn manifest_list_in_build_rs_matches() {
         .collect();
     assert!(!names.is_empty(), "no commands parsed from build.rs");
     assert_eq!(sorted(names), expected());
+}
+
+/// Window plugin commands, those that change a window and most that read one.
+/// The test below proves that these are refused (but the widget's two), not
+/// that every command of the plugin is: a command missing from the list, or
+/// added by a new Tauri version, is not called. What rules those out is
+/// `the_capability_files_grant_exactly_this`, since no file names a permission
+/// or a set that could grant them.
+const WINDOW_COMMANDS: &[&str] = &[
+    "create",
+    "get_all_windows",
+    "scale_factor",
+    "inner_position",
+    "outer_position",
+    "inner_size",
+    "outer_size",
+    "is_visible",
+    "title",
+    "current_monitor",
+    "available_monitors",
+    "cursor_position",
+    "center",
+    "set_title",
+    "show",
+    "hide",
+    "close",
+    "destroy",
+    "set_size",
+    "set_position",
+    "set_focus",
+    "set_focusable",
+    "set_fullscreen",
+    "set_always_on_top",
+    "set_always_on_bottom",
+    "set_visible_on_all_workspaces",
+    "set_skip_taskbar",
+    "set_ignore_cursor_events",
+    "set_cursor_position",
+    "set_cursor_grab",
+    "set_decorations",
+    "set_min_size",
+    "set_max_size",
+    "minimize",
+    "maximize",
+    "toggle_maximize",
+    "internal_toggle_maximize",
+    "start_dragging",
+    "start_resize_dragging",
+];
+
+#[test]
+fn no_window_may_call_a_core_window_command_but_the_widgets_two() {
+    let app = app();
+
+    for label in ["notch", "widget", "settings"] {
+        let window = WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
+            .build()
+            .unwrap();
+        for cmd in WINDOW_COMMANDS {
+            let res = get_ipc_response(&window, request(&format!("plugin:window|{cmd}")));
+            let refused = res
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("not allowed"));
+            let drag = matches!(*cmd, "start_dragging" | "start_resize_dragging");
+            assert_eq!(
+                refused,
+                !(label == "widget" && drag),
+                "{label} / {cmd}: {res:?}"
+            );
+        }
+        // What `listen` and its unlisten call.
+        for cmd in ["listen", "unlisten"] {
+            let res = get_ipc_response(&window, request(&format!("plugin:event|{cmd}")));
+            let refused = res
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("not allowed"));
+            assert!(!refused, "{label} must be allowed event {cmd}: {res:?}");
+        }
+        // The frontend never emits.
+        for cmd in ["emit", "emit_to"] {
+            let res = get_ipc_response(&window, request(&format!("plugin:event|{cmd}")));
+            let refused = res
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.to_string().contains("not allowed"));
+            assert!(refused, "{label} must be refused event {cmd}: {res:?}");
+        }
+    }
+}
+
+/// Why `emit_config` sends one stripped copy instead of a copy per window: the
+/// frontend's `listen` names no target, which registers it as `Any`, and Tauri
+/// delivers every `emit_to` to such a listener, whoever it is addressed to
+/// (`match_any_or_filter` in tauri's `event/listener.rs`, the same test for
+/// webview and Rust listeners). If this test starts to fail, that changed.
+#[test]
+fn an_untargeted_listener_receives_an_emit_to_for_any_window() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tauri::{Emitter, Listener};
+
+    let app = app();
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    app.listen_any("probe", move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+
+    for label in ["notch", "widget", "settings"] {
+        app.emit_to(label, "probe", ()).unwrap();
+    }
+
+    assert_eq!(heard.load(Ordering::SeqCst), 3);
+}
+
+/// File name, identifier, windows and sorted permissions of every file in
+/// `capabilities/`.
+const CAPABILITIES: &[(&str, &str, &[&str], &[&str])] = &[
+    (
+        "default.json",
+        "default",
+        &["notch", "widget", "settings"],
+        &["core:event:allow-listen", "core:event:allow-unlisten"],
+    ),
+    (
+        "notch.json",
+        "notch",
+        &["notch"],
+        &[
+            "allow-ask-ai",
+            "allow-build-failure-prompt",
+            "allow-cancel-job",
+            "allow-cancel-pipeline",
+            "allow-get-config",
+            "allow-get-snapshot",
+            "allow-job-trace",
+            "allow-notch-metrics",
+            "allow-open-external",
+            "allow-open-settings",
+            "allow-play-job",
+            "allow-prepare-failure-prompt",
+            "allow-quit-app",
+            "allow-refresh-now",
+            "allow-retry-job",
+            "allow-retry-pipeline",
+            "allow-set-display-mode",
+            "allow-set-notch-size",
+            "allow-set-notch-visible",
+        ],
+    ),
+    (
+        "settings.json",
+        "settings",
+        &["settings"],
+        &[
+            "allow-clear-token",
+            "allow-get-config",
+            "allow-get-token-states",
+            "allow-log-path",
+            "allow-preview-notch-placement",
+            "allow-save-config",
+            "allow-set-token",
+            "allow-validate-ai-command",
+        ],
+    ),
+    (
+        "widget.json",
+        "widget",
+        &["widget"],
+        &[
+            "allow-ask-ai",
+            "allow-build-failure-prompt",
+            "allow-cancel-job",
+            "allow-cancel-pipeline",
+            "allow-get-config",
+            "allow-get-snapshot",
+            "allow-job-trace",
+            "allow-open-external",
+            "allow-open-settings",
+            "allow-play-job",
+            "allow-prepare-failure-prompt",
+            "allow-quit-app",
+            "allow-refresh-now",
+            "allow-retry-job",
+            "allow-retry-pipeline",
+            "allow-set-display-mode",
+            "allow-set-widget-visible",
+            "core:window:allow-start-dragging",
+            "core:window:allow-start-resize-dragging",
+        ],
+    ),
+];
+
+#[test]
+fn the_capability_files_grant_exactly_this() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+    let strings = |value: &serde_json::Value| -> Vec<String> {
+        value
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|v| v.as_str().expect("a plain name").to_string())
+            .collect()
+    };
+
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let (_, identifier, windows, permissions) = CAPABILITIES
+            .iter()
+            .find(|c| c.0 == name)
+            .unwrap_or_else(|| panic!("unknown file in capabilities/: {name}"));
+        let text = std::fs::read_to_string(dir.join(&name)).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        // Each would widen or move who gets the permissions.
+        for key in ["remote", "webviews", "platforms", "local"] {
+            assert!(file.get(key).is_none(), "{name} must not set {key}");
+        }
+        assert_eq!(file["identifier"], *identifier, "{name}");
+        assert_eq!(strings(&file["windows"]), *windows, "{name}");
+        assert_eq!(
+            sorted(strings(&file["permissions"])),
+            *permissions,
+            "{name}"
+        );
+        files.push(name);
+    }
+    assert_eq!(files.len(), CAPABILITIES.len(), "{files:?}");
 }

@@ -534,7 +534,15 @@ fn find_bearer(b: &[u8], from: usize) -> Option<(usize, usize)> {
             i += 1;
             continue;
         }
-        let start = skip_spaces(b, i + 6);
+        let mut start = skip_spaces(b, i + 6);
+        // A quoted value, also inside a string (`Bearer \"x\"`). The quotes stay.
+        let quote = start + backslashes(b, start);
+        // `"Bearer "+token` closes a string: nothing is quoted.
+        if b.get(quote).is_some_and(|&c| is_quote(c))
+            && !matches!(b.get(quote + 1), Some(b'+' | b'.'))
+        {
+            start = quote + 1;
+        }
         let len = b[start..]
             .iter()
             .take_while(|&&c| is_encoded_byte(c) || matches!(c, b'.' | b'~'))
@@ -692,10 +700,14 @@ struct Command {
     key: bool,
     mysql: bool,
     sshpass: bool,
+    redis: bool,
+    /// Open `$(` substitutions among redis-cli's arguments.
+    depth: usize,
 }
 
-/// Masks the value of `--token V` and the like, of `mysql -pV` and of
-/// `sshpass -p V`. One pass over the words; a `\` at a line end joins lines.
+/// Masks the value of `--token V` and the like, of `mysql -pV`, of
+/// `sshpass -p V` and of `redis-cli -a V`. One pass over the words; a `\` at a
+/// line end joins lines.
 pub(super) fn redact_spaced_flags(s: &str, total: &mut usize, marker: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::new();
@@ -749,6 +761,39 @@ impl Command {
         end: usize,
         marker: &str,
     ) -> Option<(usize, usize, usize)> {
+        // A `$(…)` among the arguments of redis-cli is part of its command.
+        if self.redis {
+            let word = &b[i..end];
+            for (n, &c) in word.iter().enumerate() {
+                if c == b'(' && (self.depth > 0 || n > 0 && word[n - 1] == b'$') {
+                    self.depth += 1;
+                } else if c == b')' {
+                    self.depth = self.depth.saturating_sub(1);
+                }
+            }
+        }
+        let secret = self.read_word(b, i, end, marker);
+        if self.depth == 0 {
+            // A value in quotes may reach past the word.
+            let read_to = secret.map_or(end, |(_, _, next)| next);
+            let word = &b[i..end.max(read_to)];
+            if ends_command(word) {
+                // `-a pw;redis-cli`: the next command starts in the same word.
+                self.redis = is_redis_client(program_name(word));
+            } else if secret.is_some() && matches!(b[read_to - 1], b';' | b'|' | b'&') {
+                self.redis = false;
+            }
+        }
+        secret
+    }
+
+    fn read_word(
+        &mut self,
+        b: &[u8],
+        i: usize,
+        end: usize,
+        marker: &str,
+    ) -> Option<(usize, usize, usize)> {
         let word = &b[i..end];
         if self.flag {
             self.flag = false;
@@ -768,10 +813,30 @@ impl Command {
             self.flag = true;
             return None;
         }
-        if self.mysql && word.len() > 2 && word.starts_with(b"-p") && !is_port_option(word) {
+        // `-password` after `-driver mysql` is a flag of another program, not `-p`
+        // with a value.
+        if self.mysql
+            && word.len() > 2
+            && word.starts_with(b"-p")
+            && !is_port_option(word)
+            && !is_secret_flag(word)
+        {
             return secret_value(b, i + 2, end, marker);
         }
         let flag = unwrapped(word);
+        if self.redis && self.depth == 0 {
+            if flag == b"-a" {
+                self.flag = true;
+                self.key = false;
+                return None;
+            }
+            if word.len() > 2 && word.starts_with(b"-a") {
+                return secret_value(b, i + 2, end, marker);
+            }
+            if let Some(secret) = quoted_glued_password(b, i, end, marker) {
+                return Some(secret);
+            }
+        }
         if is_secret_flag(flag) {
             // `` `--token` `` and `(--token)` name the flag; no value follows.
             let mentioned =
@@ -780,20 +845,100 @@ impl Command {
             self.key = flag == b"--key";
             return None;
         }
-        let base = word
-            .iter()
-            .rposition(|&c| matches!(c, b'/' | b'(' | b'"' | b'\'' | b'`'))
-            .map_or(word, |p| &word[p + 1..]);
-        match base {
+        let program = program_name(word);
+        if is_redis_client(program) {
+            self.redis = true;
+            self.depth = 0;
+        }
+        match program {
             b"mysql" | b"mysqldump" | b"mysqladmin" | b"mysqlimport" | b"mariadb"
             | b"mariadb-dump" => self.mysql = true,
             b"sshpass" => self.sshpass = true,
             b"ssh" | b"scp" | b"sftp" | b"rsync" => self.sshpass = false,
-            b"|" | b"||" | b"&&" | b";" => *self = Command::default(),
             _ => {}
+        }
+        if matches!(word, b"|" | b"||" | b"&&" | b";") {
+            // Inside a substitution the outer redis-cli command goes on.
+            *self = Command {
+                redis: self.redis && self.depth > 0,
+                depth: self.depth,
+                ..Command::default()
+            };
         }
         None
     }
+}
+
+/// The program a word names, without its path, the quotes and brackets around it
+/// or what precedes a separator (`1;/usr/bin/redis-cli`).
+fn program_name(word: &[u8]) -> &[u8] {
+    let name = unwrapped(word);
+    name.rsplit(|c| b"/(\"'`;|&".contains(c))
+        .next()
+        .unwrap_or(name)
+}
+
+/// `redis-cli` and its forks, also as `cmd=redis-cli`, `redis-cli.exe` or after
+/// a Windows path.
+fn is_redis_client(program: &[u8]) -> bool {
+    let name = program
+        .rsplit(|&c| c == b'=' || c == b'\\')
+        .next()
+        .unwrap_or(program);
+    let name = name.strip_suffix(b".exe").unwrap_or(name);
+    matches!(name, b"redis-cli" | b"valkey-cli" | b"keydb-cli")
+}
+
+/// `"-aVALUE"` and `'-aVALUE'`: the value alone, so that the quotes stay.
+fn quoted_glued_password(
+    b: &[u8],
+    i: usize,
+    end: usize,
+    marker: &str,
+) -> Option<(usize, usize, usize)> {
+    let quote = b[i];
+    if !is_quote(quote) || end - i < 4 || !b[i + 1..].starts_with(b"-a") {
+        return None;
+    }
+    let start = i + 3;
+    // The closing quote, else the end of the word.
+    let stop = b[start..]
+        .iter()
+        .position(|&c| c == quote || c == b'\n')
+        .map(|p| start + p)
+        .filter(|&p| b[p] == quote)
+        .unwrap_or(end);
+    (!is_harmless_value(&b[start..stop], marker)).then_some((start, stop, stop))
+}
+
+/// Whether the word holds a shell separator (`;`, `|`, `&&`, `&`) outside
+/// quotes, so that the command before it ends; `2>&1` is a redirection.
+fn ends_command(word: &[u8]) -> bool {
+    if word == b"&" {
+        return true;
+    }
+    // A quote without a partner in the word is an ordinary byte; one failed
+    // search per kind keeps this linear.
+    let mut unpaired = [false; 2];
+    let mut i = 0;
+    while i < word.len() {
+        match word[i] {
+            quote @ (b'"' | b'\'') => {
+                let kind = usize::from(quote == b'"');
+                if !unpaired[kind] {
+                    match word[i + 1..].iter().position(|&c| c == quote) {
+                        Some(p) => i += p + 1,
+                        None => unpaired[kind] = true,
+                    }
+                }
+            }
+            b';' | b'|' => return true,
+            b'&' if word.get(i + 1) == Some(&b'&') => return true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
 }
 
 /// A word without the quotes, brackets and commas around it.

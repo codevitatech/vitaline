@@ -1807,7 +1807,38 @@ button.has-badge b {
 }
 
 .trace__close,
-.trace__ask {
+.trace__ask,
+.trace__why {
+  margin-left: auto;
+}
+
+/* Why Ask AI is disabled. */
+.trace__why {
+  min-width: 90px;
+  color: var(--fg-faint);
+  font-size: 11px;
+  text-align: right;
+}
+
+.trace__why + .trace__ask {
+  margin-left: 0;
+}
+
+.trace__why ~ button {
+  flex: none;
+}
+
+/* The widget is too narrow for it beside the buttons: a line of its own. */
+.wrow__detail .trace__head--why {
+  flex-wrap: wrap;
+}
+
+.wrow__detail .trace__why {
+  order: 1;
+  flex-basis: 100%;
+}
+
+.wrow__detail .trace__why + .trace__ask {
   margin-left: auto;
 }
 

@@ -85,8 +85,8 @@ export function WidgetRow({
   }, [pipeline, stageFilter]);
 
   const stage = pipeline ? focusStage(pipeline.stages) : null;
-  // Nothing to open for a project that has no pipeline and no MRs.
-  const expandable = Boolean(pipeline) || mrCount > 0;
+  // Nothing to open for a project that has no pipeline, no MRs and no open log.
+  const expandable = Boolean(pipeline) || mrCount > 0 || trace !== null;
 
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(true);
@@ -250,18 +250,21 @@ export function WidgetRow({
                   ))
                 )}
               </div>
-
-              {trace && (
-                <TraceModal
-                  // Another job starts afresh: no preview left from the last one.
-                  key={`${trace.pipelineId}:${trace.job.id}`}
-                  projectId={project.id}
-                  pipelineId={trace.pipelineId}
-                  job={trace.job}
-                  onClose={() => setTrace(null)}
-                />
-              )}
             </>
+          )}
+
+          {/* Outside the pipeline block: a failed poll has no pipeline, and
+              the open log must not be remounted by it. */}
+          {trace && (
+            <TraceModal
+              // Another job starts afresh: no preview left from the last one.
+              key={`${trace.pipelineId}:${trace.job.id}`}
+              projectId={project.id}
+              pipelineId={trace.pipelineId}
+              job={trace.job}
+              outdated={!!pipeline && pipeline.id !== trace.pipelineId}
+              onClose={() => setTrace(null)}
+            />
           )}
 
           {/* With no pipeline the MR list is all there is to show, so it opens

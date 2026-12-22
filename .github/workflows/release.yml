@@ -48,22 +48,27 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # No later step needs git credentials, so the token is not left in
+          # .git/config for build scripts and dependencies to read. It is still
+          # in the environment of the tauri-action step, which runs the build.
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 26
           cache: npm
 
-      # dtolnay/rust-toolchain is intentionally pinned to the `stable`
-      # channel rather than a SHA -- this action is designed to be used this
-      # way so the Rust version stays current (see the project README).
-      - uses: dtolnay/rust-toolchain@stable
+      # The action is pinned to a commit like the others, so `toolchain` has
+      # to be given; `stable` keeps the Rust version current.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
+          toolchain: stable
           # Universal builds need both targets. Installing both on Windows
           # would be a wasted download, so this is platform-conditional.
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
-      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
           # Separate targets get separate caches.
@@ -75,7 +80,7 @@ jobs:
       # but surfacing a type error here is faster than after packaging starts.
       - run: npm run build
 
-      - uses: tauri-apps/tauri-action@fce9c6108b31ea247710505d3aaaa893ee6768d4 # v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:

@@ -37,19 +37,24 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # No later step needs git credentials, so the token is not left in
+          # .git/config for build scripts and dependencies to read.
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 26
           cache: npm
 
-      # Pinned to the `stable` channel rather than a SHA, the same way
-      # release.yml does it: this action is designed to be used that way.
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned to a commit, with `toolchain: stable` given explicitly, the same
+      # way release.yml does it.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
         with:
+          toolchain: stable
           components: clippy
 
-      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
           # Release builds cache a different profile and target; keep the two
